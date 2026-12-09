@@ -82,7 +82,7 @@ func (s *Server) Stop(ctx context.Context) error {
 // It returns an error if the ping fails or times out.
 func Check() error {
 	// A strict 2-second timeout prevents the healthcheck from hanging
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
 	resp, err := client.Get(URL)
 	if err != nil {
