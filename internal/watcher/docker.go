@@ -96,21 +96,11 @@ func (w *Watcher) SyncAll() {
 			continue
 		}
 
-		svc := core.Service{
-			// Safely handle missing names
-			ContainerName: "unknown",
-			Labels:        c.Labels,
-		}
+		name := "unknown" // Safely handle missing names
 		if len(c.Names) > 0 {
-			svc.ContainerName = strings.TrimPrefix(c.Names[0], "/")
+			name = strings.TrimPrefix(c.Names[0], "/")
 		}
-
-		for key, val := range c.Labels {
-			if strings.HasPrefix(key, "traefik.http.routers.") && strings.HasSuffix(key, ".rule") {
-				hosts, _ := traefik.ParseRule(val)
-				svc.Hosts = append(svc.Hosts, hosts...)
-			}
-		}
+		svc := traefik.ServiceFromLabels(name, c.Labels)
 		services = append(services, svc)
 	}
 

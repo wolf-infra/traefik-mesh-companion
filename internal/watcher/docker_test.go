@@ -83,8 +83,8 @@ func TestWatcher_SyncAll_Success(t *testing.T) {
 	}
 
 	svc := mockProc.ProcessedServices[0]
-	if svc.ContainerName != "app-1" {
-		t.Errorf("Expected container name 'app-1', got '%s'", svc.ContainerName)
+	if svc.Name != "app-1" {
+		t.Errorf("Expected container name 'app-1', got '%s'", svc.Name)
 	}
 
 	expectedHosts := []string{"app.local", "app.remote"}

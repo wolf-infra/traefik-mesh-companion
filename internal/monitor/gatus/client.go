@@ -7,11 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	"github.com/wolf-361/traefik-mesh-companion/internal/monitor"
 )
 
 var _ core.Processor = (*Client)(nil)
@@ -98,7 +99,7 @@ func (c *Client) Process(services []core.Service) error {
 			continue
 		}
 
-		routers := extractRouters(svc.Labels)
+		routers := monitor.Routers(svc)
 		for _, router := range routers {
 			payload := c.buildPayload(svc, router)
 
@@ -135,11 +136,11 @@ func (c *Client) Process(services []core.Service) error {
 	return nil
 }
 
-func (c *Client) buildPayload(svc core.Service, router Router) GatusEndpoint {
+func (c *Client) buildPayload(svc core.Service, router core.Router) GatusEndpoint {
 	labels := svc.Labels
 
 	payload := GatusEndpoint{
-		Name:     fmt.Sprintf("%s-%s", svc.ContainerName, router.Name),
+		Name:     fmt.Sprintf("%s-%s", svc.Name, router.Name),
 		Group:    "Infrastructure",
 		Method:   "GET",
 		Interval: "60s",
@@ -149,14 +150,13 @@ func (c *Client) buildPayload(svc core.Service, router Router) GatusEndpoint {
 		},
 	}
 
-	hosts, paths := traefik.ParseRule(router.Rule)
 	basePath := ""
-	if len(paths) > 0 {
-		basePath = paths[0]
+	if len(router.Paths) > 0 {
+		basePath = router.Paths[0]
 	}
 
-	if len(hosts) > 0 {
-		payload.URL = "https://" + hosts[0] + basePath
+	if len(router.Hosts) > 0 {
+		payload.URL = "https://" + router.Hosts[0] + basePath
 	} else if len(svc.Hosts) > 0 {
 		payload.URL = "https://" + svc.Hosts[0]
 	}
@@ -253,7 +253,7 @@ func (c *Client) AddEndpoint(payload GatusEndpoint) error {
 func (c *Client) DeleteEndpoint(name, group string) error {
 	return c.exec.Run("delete Gatus endpoint", func() error {
 		// Pass name and group as URL query parameters
-		url := fmt.Sprintf("%s/api/v1/endpoints?name=%s&group=%s", c.cfg.BridgeURL, name, group)
+		url := fmt.Sprintf("%s/api/v1/endpoints?name=%s&group=%s", c.cfg.BridgeURL, neturl.QueryEscape(name), neturl.QueryEscape(group))
 
 		req, _ := http.NewRequest(http.MethodDelete, url, nil)
 		if c.cfg.APIKey != "" {

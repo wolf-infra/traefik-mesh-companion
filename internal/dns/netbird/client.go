@@ -12,7 +12,7 @@ import (
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	provider "github.com/wolf-361/traefik-mesh-companion/internal/dns"
 )
 
 // Ensure Client implements the core.Processor interface at compile time
@@ -89,8 +89,7 @@ func (c *Client) Process(services []core.Service) error {
 		return nil
 	}
 
-	// Use our pure function to extract the routing state
-	activeHosts, ignoredHosts := extractMeshHosts(services)
+	activeHosts, ignoredHosts := provider.SelectHosts(services, *c.pipelineCfg, "internal")
 
 	// Compare state and trigger API calls only if changed
 	if !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
@@ -103,58 +102,6 @@ func (c *Client) Process(services []core.Service) error {
 	}
 
 	return nil
-}
-
-// extractMeshHosts is a pure function that translates Traefik rules into DNS targets
-func extractMeshHosts(services []core.Service) (map[string]bool, map[string]bool) {
-	activeHosts := make(map[string]bool)
-	ignoredHosts := make(map[string]bool)
-
-	for _, svc := range services {
-		type routerData struct {
-			rule    string
-			managed string
-		}
-		routers := make(map[string]*routerData)
-
-		getRouter := func(name string) *routerData {
-			if _, exists := routers[name]; !exists {
-				routers[name] = &routerData{managed: "true"}
-			}
-			return routers[name]
-		}
-
-		for key, val := range svc.Labels {
-			if strings.HasPrefix(key, "traefik.http.routers.") && strings.HasSuffix(key, ".rule") {
-				name := strings.TrimSuffix(strings.TrimPrefix(key, "traefik.http.routers."), ".rule")
-				getRouter(name).rule = val
-			}
-			if strings.HasPrefix(key, "traefik.http.routers.") && strings.HasSuffix(key, ".mesh.managed") {
-				name := strings.TrimSuffix(strings.TrimPrefix(key, "traefik.http.routers."), ".mesh.managed")
-				getRouter(name).managed = strings.ToLower(val)
-			}
-		}
-
-		for _, data := range routers {
-			if data.rule == "" {
-				continue
-			}
-
-			hosts, _ := traefik.ParseRule(data.rule)
-			if len(hosts) == 0 && len(svc.Hosts) > 0 {
-				hosts = svc.Hosts
-			}
-
-			for _, host := range hosts {
-				if data.managed != "false" {
-					activeHosts[host] = true
-				} else {
-					ignoredHosts[host] = true
-				}
-			}
-		}
-	}
-	return activeHosts, ignoredHosts
 }
 
 func (c *Client) Sync(activeHosts map[string]bool, ignoredHosts map[string]bool, targetIP string, cleanup bool) error {

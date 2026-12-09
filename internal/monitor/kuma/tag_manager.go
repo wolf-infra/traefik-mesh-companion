@@ -26,8 +26,8 @@ type TagManager struct {
 
 func NewTagManager(client *kumaClient.Client, cfg *Config) *TagManager {
 	return &TagManager{
-		client:    client,
-		cfg:       cfg,
+		client:        client,
+		cfg:           cfg,
 		tagsCache:     make(map[string]int64),
 		attachedCache: make(map[int64]map[int64]bool),
 	}
@@ -54,16 +54,16 @@ func (m *TagManager) SyncState(ctx context.Context) error {
 // SeedMonitorTags pre-populates the cache with tags already attached on the server
 // so we don't duplicate them on restart.
 func (m *TagManager) SeedMonitorTags(monitorID int64, existingTagIDs []int64) {
-    m.mu.Lock()
-    defer m.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-    if m.attachedCache[monitorID] == nil {
-        m.attachedCache[monitorID] = make(map[int64]bool)
-    }
+	if m.attachedCache[monitorID] == nil {
+		m.attachedCache[monitorID] = make(map[int64]bool)
+	}
 
-    for _, tagID := range existingTagIDs {
-        m.attachedCache[monitorID][tagID] = true
-    }
+	for _, tagID := range existingTagIDs {
+		m.attachedCache[monitorID][tagID] = true
+	}
 }
 
 // ensureTag checks if a tag exists, and if not, creates it in Uptime Kuma
@@ -124,7 +124,7 @@ func (m *TagManager) ProcessTags(ctx context.Context, monitorID int64, labels ma
 
 		// Attach tag to monitor
 		_, err = m.client.AddMonitorTag(ctx, tagID, monitorID, "")
-		
+
 		if err != nil {
 			errStr := strings.ToLower(err.Error())
 			// If Uptime Kuma actually catches the duplicate, it will throw an error. We cache it anyway.

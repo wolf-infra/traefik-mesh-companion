@@ -15,7 +15,7 @@ func TestBuildHTTPMonitor(t *testing.T) {
 	}
 
 	svc := core.Service{
-		ContainerName: "backend-api",
+		Name: "backend-api",
 		Labels: map[string]string{
 			"mesh.routers.api.kuma.name":                  "My Awesome API",
 			"mesh.routers.api.kuma.method":                "post",
@@ -24,7 +24,7 @@ func TestBuildHTTPMonitor(t *testing.T) {
 			"mesh.routers.api.kuma.ignore_tls":            "true",
 		},
 	}
-	router := Router{Name: "api"}
+	router := core.Router{Name: "api"}
 	resolvedURL := "https://api.wolf-infra.local"
 
 	mon := buildHTTPMonitor(mockCfg, svc, router, resolvedURL)
