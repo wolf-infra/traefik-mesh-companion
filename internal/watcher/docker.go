@@ -31,7 +31,7 @@ func NewDocker() (*Docker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Docker{cli: cli, retry: time.Second}, nil
+	return &Docker{cli: cli, retry: 5 * time.Second}, nil
 }
 
 func (d *Docker) List(ctx context.Context) ([]core.Service, error) {
