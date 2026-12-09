@@ -17,6 +17,7 @@ type Config struct {
 	DryRun   bool
 
 	SyncInterval time.Duration
+	Watcher      string // "docker" or "kubernetes"
 
 	Internal        Pipeline
 	External        Pipeline

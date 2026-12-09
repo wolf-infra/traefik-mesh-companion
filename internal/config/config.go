@@ -14,11 +14,19 @@ func Load() *Config {
 		DryRun:          strings.ToLower(os.Getenv("DRY_RUN")) == "true",
 		SyncInterval:    parseDuration(os.Getenv("SYNC_INTERVAL"), 1*time.Minute),
 		MonitorProvider: strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
+		Watcher:         strings.ToLower(getEnvOrDefault("WATCHER", "docker")),
+	}
+
+	// Internal: every router by default (set INTERNAL_FILTER_LABEL to filter).
+	// External: Docker filters on entrypoints; Kubernetes is opt-in via mesh.dns.external.
+	externalLabel, externalValue := "traefik.http.routers.*.entrypoints", "https"
+	if cfg.Watcher == "kubernetes" {
+		externalLabel, externalValue = "mesh.dns.external", "true"
 	}
 
 	cfg.Internal = Pipeline{
 		Provider:    strings.ToLower(getEnvOrDefault("INTERNAL_PROVIDER", "netbird")),
-		FilterLabel: getEnvOrDefault("INTERNAL_FILTER_LABEL", "traefik.http.routers.*.entrypoints"),
+		FilterLabel: os.Getenv("INTERNAL_FILTER_LABEL"),
 		FilterValue: getEnvOrDefault("INTERNAL_FILTER", "traefik"),
 		Cleanup:     strings.ToLower(os.Getenv("INTERNAL_CLEANUP")) == "true",
 	}
@@ -26,14 +34,15 @@ func Load() *Config {
 
 	cfg.External = Pipeline{
 		Provider:    strings.ToLower(getEnvOrDefault("EXTERNAL_PROVIDER", "none")),
-		FilterLabel: getEnvOrDefault("EXTERNAL_FILTER_LABEL", "traefik.http.routers.*.entrypoints"),
-		FilterValue: getEnvOrDefault("EXTERNAL_FILTER", "https"),
+		FilterLabel: getEnvOrDefault("EXTERNAL_FILTER_LABEL", externalLabel),
+		FilterValue: getEnvOrDefault("EXTERNAL_FILTER", externalValue),
 		Cleanup:     strings.ToLower(os.Getenv("EXTERNAL_CLEANUP")) == "true",
 	}
 	cfg.External.Enabled = cfg.External.Provider != "none"
 
 	// --- LOG THE FINAL CORE CONFIG ---
 	slog.Debug("Core Configuration Loaded",
+		"watcher", cfg.Watcher,
 		"monitor_provider", cfg.MonitorProvider,
 		"internal_provider", cfg.Internal.Provider,
 		"external_provider", cfg.External.Provider,

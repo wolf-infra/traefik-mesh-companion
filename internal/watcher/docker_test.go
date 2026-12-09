@@ -4,135 +4,101 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 )
 
-// --- MOCKS ---
 type MockDockerClient struct {
 	Containers []container.Summary
 	ListErr    error
 	MsgChan    chan events.Message
 	ErrChan    chan error
+	streams    int
 }
 
-func (m *MockDockerClient) ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error) {
+func (m *MockDockerClient) ContainerList(context.Context, container.ListOptions) ([]container.Summary, error) {
 	return m.Containers, m.ListErr
 }
 
-func (m *MockDockerClient) Events(ctx context.Context, options events.ListOptions) (<-chan events.Message, <-chan error) {
+func (m *MockDockerClient) Events(context.Context, events.ListOptions) (<-chan events.Message, <-chan error) {
+	m.streams++
 	return m.MsgChan, m.ErrChan
 }
 
-type MockProcessor struct {
-	ProcessedServices []core.Service
-	ReturnErr         error
-}
-
-func (m *MockProcessor) Name() string { return "Mock" }
-func (m *MockProcessor) Process(services []core.Service) error {
-	m.ProcessedServices = services
-	return m.ReturnErr
-}
-
-// --- TESTS ---
-func TestWatcher_SyncAll_Success(t *testing.T) {
-	mockDocker := &MockDockerClient{
-		Containers: []container.Summary{
-			{
-				Names: []string{"/app-1"},
-				Labels: map[string]string{
-					"traefik.enable":                "true",
-					"traefik.http.routers.web.rule": "Host(`app.local`, `app.remote`)",
-				},
-			},
-			{
-				Names: []string{"/ignored-app"},
-				Labels: map[string]string{
-					"traefik.enable": "false",
-				},
-			},
+func TestDocker_List(t *testing.T) {
+	d := &Docker{cli: &MockDockerClient{Containers: []container.Summary{
+		{
+			Names:  []string{"/app-1"},
+			Labels: map[string]string{"traefik.enable": "true", "traefik.http.routers.web.rule": "Host(`app.local`, `app.remote`)"},
 		},
+		{Labels: map[string]string{"traefik.enable": "true"}},
+		{Names: []string{"/ignored-app"}, Labels: map[string]string{"traefik.enable": "false"}},
+	}}}
+
+	services, err := d.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	mockProc := &MockProcessor{}
-	var isHealthy atomic.Bool
-
-	watcher := &Watcher{
-		cli:        mockDocker,
-		cfg:        &config.Config{},
-		processors: []core.Processor{mockProc},
-		isHealthy:  &isHealthy,
+	if len(services) != 2 {
+		t.Fatalf("expected 2 services, got %d", len(services))
 	}
-
-	watcher.SyncAll()
-
-	// 1. Check Health State
-	if !isHealthy.Load() {
-		t.Errorf("Expected health status to be true")
+	if services[0].Name != "app-1" || services[1].Name != "unknown" {
+		t.Errorf("names = %q, %q", services[0].Name, services[1].Name)
 	}
-
-	// 2. Check Data Extraction
-	if len(mockProc.ProcessedServices) != 1 {
-		t.Fatalf("Expected 1 processed service, got %d", len(mockProc.ProcessedServices))
-	}
-
-	svc := mockProc.ProcessedServices[0]
-	if svc.Name != "app-1" {
-		t.Errorf("Expected container name 'app-1', got '%s'", svc.Name)
-	}
-
-	expectedHosts := []string{"app.local", "app.remote"}
-	if !reflect.DeepEqual(svc.Hosts, expectedHosts) {
-		t.Errorf("Expected hosts %v, got %v", expectedHosts, svc.Hosts)
+	if want := []string{"app.local", "app.remote"}; !reflect.DeepEqual(services[0].Hosts, want) {
+		t.Errorf("hosts = %v, want %v", services[0].Hosts, want)
 	}
 }
 
-func TestWatcher_SyncAll_DockerFailure(t *testing.T) {
-	mockDocker := &MockDockerClient{
-		ListErr: errors.New("docker socket disconnected"),
-	}
-	var isHealthy atomic.Bool
-	isHealthy.Store(true) // Start healthy
-
-	watcher := &Watcher{
-		cli:        mockDocker,
-		cfg:        &config.Config{},
-		processors: []core.Processor{},
-		isHealthy:  &isHealthy,
-	}
-
-	watcher.SyncAll()
-
-	// Ensure the watcher correctly flags itself as unhealthy so the server drops to 503
-	if isHealthy.Load() {
-		t.Errorf("Expected health status to be false after Docker failure")
+func TestDocker_ListError(t *testing.T) {
+	d := &Docker{cli: &MockDockerClient{ListErr: errors.New("docker socket disconnected")}}
+	if _, err := d.List(context.Background()); err == nil {
+		t.Error("expected error")
 	}
 }
 
-func TestWatcher_Start_GracefulShutdown(t *testing.T) {
-	mockDocker := &MockDockerClient{
-		MsgChan: make(chan events.Message),
-		ErrChan: make(chan error),
-	}
-	var isHealthy atomic.Bool
+func TestDocker_WatchEventsAndReconnect(t *testing.T) {
+	cli := &MockDockerClient{MsgChan: make(chan events.Message, 1), ErrChan: make(chan error, 1)}
+	d := &Docker{cli: cli, retry: time.Millisecond}
+	trigger := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { d.Watch(ctx, trigger); close(done) }()
 
-	watcher := &Watcher{
-		cli:        mockDocker,
-		cfg:        &config.Config{SyncInterval: 1 * time.Minute},
-		processors: []core.Processor{},
-		isHealthy:  &isHealthy,
+	cli.MsgChan <- events.Message{Action: "start"}
+	select {
+	case <-trigger:
+	case <-time.After(time.Second):
+		t.Fatal("event did not trigger a sync")
 	}
 
-	// Create a context that auto-cancels after a split second
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	cli.ErrChan <- errors.New("stream broke")
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	if cli.streams < 2 {
+		t.Errorf("expected a reconnect, got %d streams", cli.streams)
+	}
+}
+
+func TestDocker_WatchStopsDuringRetry(t *testing.T) {
+	errs := make(chan error, 1)
+	errs <- errors.New("boom")
+	d := &Docker{cli: &MockDockerClient{ErrChan: errs}, retry: time.Hour}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
+	d.Watch(ctx, make(chan struct{}, 1)) // must return despite the 1h retry
+}
 
-	// This should run, block for 50ms, and gracefully exit without hanging the test
-	watcher.Start(ctx)
+func TestNewDocker(t *testing.T) {
+	if _, err := NewDocker(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", "::invalid")
+	if _, err := NewDocker(); err == nil {
+		t.Error("expected error for invalid DOCKER_HOST")
+	}
 }
