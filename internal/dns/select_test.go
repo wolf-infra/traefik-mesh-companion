@@ -18,7 +18,7 @@ func set(hosts ...string) map[string]bool {
 }
 
 func TestSelectHosts(t *testing.T) {
-	docker := []core.Service{
+	services := []core.Service{
 		traefik.ServiceFromLabels("public", map[string]string{
 			"traefik.http.routers.pub.rule":        "Host(`pub.zone`)",
 			"traefik.http.routers.pub.entrypoints": "https",
@@ -52,8 +52,7 @@ func TestSelectHosts(t *testing.T) {
 		}),
 	}
 	// A host-less router falls back to the service hosts.
-	fallback := core.Service{Hosts: []string{"fallback.zone"}, Routers: []core.Router{{Name: "x", EntryPoints: []string{"https"}}}}
-	services := append(docker, fallback)
+	services = append(services, core.Service{Hosts: []string{"fallback.zone"}, Routers: []core.Router{{Name: "x", EntryPoints: []string{"https"}}}})
 
 	tests := []struct {
 		name        string
