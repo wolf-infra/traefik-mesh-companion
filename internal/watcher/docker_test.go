@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/events"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/client"
 )
 
 type MockDockerClient struct {
@@ -19,13 +20,13 @@ type MockDockerClient struct {
 	streams    int
 }
 
-func (m *MockDockerClient) ContainerList(context.Context, container.ListOptions) ([]container.Summary, error) {
-	return m.Containers, m.ListErr
+func (m *MockDockerClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+	return client.ContainerListResult{Items: m.Containers}, m.ListErr
 }
 
-func (m *MockDockerClient) Events(context.Context, events.ListOptions) (<-chan events.Message, <-chan error) {
+func (m *MockDockerClient) Events(context.Context, client.EventsListOptions) client.EventsResult {
 	m.streams++
-	return m.MsgChan, m.ErrChan
+	return client.EventsResult{Messages: m.MsgChan, Err: m.ErrChan}
 }
 
 func TestDocker_List(t *testing.T) {
