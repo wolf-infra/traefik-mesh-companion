@@ -1,63 +1,445 @@
 package netbird
 
 import (
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	provider "github.com/wolf-361/traefik-mesh-companion/internal/dns"
 	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
 )
 
-func TestClientInitializationWithoutConfig(t *testing.T) {
-	t.Setenv("NETBIRD_API_TOKEN", "")
-	t.Setenv("NETBIRD_TARGET_IP", "")
+var (
+	zoneExample = Zone{ID: "z1", Name: "example.com"}
+	zoneSub     = Zone{ID: "z2", Name: "sub.example.com"}
+	zoneOther   = Zone{ID: "z3", Name: "other.org"}
+)
 
-	pipelineCfg := &config.Pipeline{}
-	client := New(pipelineCfg, nil)
+func hosts(names ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
 
-	if client != nil {
-		t.Errorf("Expected New() to return nil when config is missing")
+func TestNew(t *testing.T) {
+	t.Run("missing config returns nil", func(t *testing.T) {
+		t.Setenv("NETBIRD_API_TOKEN", "")
+		t.Setenv("NETBIRD_TARGET_IP", "")
+		if c := New(&config.Pipeline{}, nil); c != nil {
+			t.Errorf("New() = %+v, want nil", c)
+		}
+	})
+	t.Run("valid config builds a client", func(t *testing.T) {
+		t.Setenv("NETBIRD_API_TOKEN", "tok")
+		t.Setenv("NETBIRD_TARGET_IP", "10.0.0.1")
+		t.Setenv("NETBIRD_API_URL", "")
+		exec := core.NewExecutor(true)
+		p := &config.Pipeline{Cleanup: true}
+		c := New(p, exec)
+		if c == nil {
+			t.Fatal("New() = nil")
+		}
+		if c.pipelineCfg != p || c.exec != exec || c.httpClient == nil || c.zoneMap == nil {
+			t.Errorf("client not wired: %+v", c)
+		}
+		if c.nbCfg.APIURL != "https://api.netbird.io/api" {
+			t.Errorf("APIURL = %q", c.nbCfg.APIURL)
+		}
+	})
+}
+
+func TestName(t *testing.T) {
+	if got := (&Client{}).Name(); got != "NetBird" {
+		t.Errorf("Name() = %q", got)
 	}
 }
 
-func TestProcessLogic_ASTParsing(t *testing.T) {
-	// Simulate services hitting the pure extractor
-	services := []core.Service{
-		traefik.ServiceFromLabels("app-1", map[string]string{
-			// Standard active router
-			"traefik.http.routers.web.rule": "Host(`app.internal.zone`)",
-		}),
-		traefik.ServiceFromLabels("app-2", map[string]string{
-			// Explicitly ignored router
-			"traefik.http.routers.api.rule":         "Host(`api.internal.zone`)",
-			"traefik.http.routers.api.mesh.managed": "false",
-		}),
-		traefik.ServiceFromLabels("app-3", map[string]string{
-			// Complex AST rule with multiple hosts
-			"traefik.http.routers.admin.rule": "Host(`admin1.zone`, `admin2.zone`) && PathPrefix(`/`)",
-		}),
+func TestInit(t *testing.T) {
+	t.Run("loads zones by name", func(t *testing.T) {
+		_, srv := newFakeNetBird(t, zoneExample, zoneOther)
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+		want := map[string]string{"example.com": "z1", "other.org": "z3"}
+		if !reflect.DeepEqual(c.zoneMap, want) {
+			t.Errorf("zoneMap = %v, want %v", c.zoneMap, want)
+		}
+	})
+	t.Run("no zones", func(t *testing.T) {
+		_, srv := newFakeNetBird(t)
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+		if len(c.zoneMap) != 0 {
+			t.Errorf("zoneMap = %v, want empty", c.zoneMap)
+		}
+	})
+
+	failures := []struct {
+		name  string
+		setup func(f *fakeNetBird, c *Client, srv *httptest.Server)
+	}{
+		{"wrong token is rejected", func(_ *fakeNetBird, c *Client, _ *httptest.Server) { c.nbCfg.Token = "wrong" }},
+		{"server error", func(f *fakeNetBird, _ *Client, _ *httptest.Server) { f.fail["GET /dns/zones"] = 500 }},
+		{"malformed JSON", func(f *fakeNetBird, _ *Client, _ *httptest.Server) { f.badJSON["GET /dns/zones"] = true }},
+		{"unreachable API", func(_ *fakeNetBird, _ *Client, srv *httptest.Server) { srv.Close() }},
+		{"invalid URL", func(_ *fakeNetBird, c *Client, _ *httptest.Server) { c.nbCfg.APIURL = "http://bad\x7f" }},
+	}
+	for _, tc := range failures {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeNetBird(t, zoneExample)
+			c := &Client{
+				nbCfg:      &Config{Token: testToken, APIURL: srv.URL, Target: "10.0.0.1"},
+				httpClient: srv.Client(),
+				zoneMap:    map[string]string{},
+			}
+			tc.setup(f, c, srv)
+			if err := c.Init(); err == nil {
+				t.Error("Init() = nil, want error")
+			}
+			if len(c.zoneMap) != 0 {
+				t.Errorf("zoneMap = %v, want empty after failure", c.zoneMap)
+			}
+		})
+	}
+}
+
+func TestSync(t *testing.T) {
+	stale := Record{ID: "r9", Name: "gone.example.com", Type: "A", Content: "10.0.0.1"}
+
+	tests := []struct {
+		name       string
+		zones      []Zone
+		existing   map[string][]Record
+		active     map[string]bool
+		ignored    map[string]bool
+		cleanup    bool
+		dryRun     bool
+		wantState  []string
+		wantWrites []string
+		wantReads  []string // record listings only
+	}{
+		{
+			name:       "creates a missing record",
+			zones:      []Zone{zoneExample},
+			active:     hosts("app.example.com"),
+			wantState:  []string{"z1/app.example.com=10.0.0.1(A)"},
+			wantWrites: []string{"POST /dns/zones/z1/records"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:       "updates a record pointing elsewhere",
+			zones:      []Zone{zoneExample},
+			existing:   map[string][]Record{"z1": {{ID: "r1", Name: "app.example.com", Type: "A", Content: "10.9.9.9"}}},
+			active:     hosts("app.example.com"),
+			wantState:  []string{"z1/app.example.com=10.0.0.1(A)"},
+			wantWrites: []string{"PUT /dns/zones/z1/records/r1"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:      "leaves a correct record alone",
+			zones:     []Zone{zoneExample},
+			existing:  map[string][]Record{"z1": {{ID: "r1", Name: "app.example.com", Type: "A", Content: "10.0.0.1"}}},
+			active:    hosts("app.example.com"),
+			wantState: []string{"z1/app.example.com=10.0.0.1(A)"},
+			wantReads: []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:  "records of other types sharing the name are left alone",
+			zones: []Zone{zoneExample},
+			existing: map[string][]Record{"z1": {
+				{ID: "t1", Name: "app.example.com", Type: "TXT", Content: "v=verify"},
+			}},
+			active:     hosts("app.example.com"),
+			cleanup:    true,
+			wantState:  []string{"z1/app.example.com=10.0.0.1(A)", "z1/app.example.com=v=verify(TXT)"},
+			wantWrites: []string{"POST /dns/zones/z1/records"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:       "a CNAME for the host is replaced by an A record",
+			zones:      []Zone{zoneExample},
+			existing:   map[string][]Record{"z1": {{ID: "c1", Name: "app.example.com", Type: "CNAME", Content: "10.0.0.1"}}},
+			active:     hosts("app.example.com"),
+			wantState:  []string{"z1/app.example.com=10.0.0.1(A)"},
+			wantWrites: []string{"PUT /dns/zones/z1/records/c1"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:      "ignored host in its own zone still gets that zone read",
+			zones:     []Zone{zoneExample, zoneOther},
+			ignored:   hosts("keep.other.org"),
+			wantReads: []string{"GET /dns/zones/z3/records"},
+		},
+		{
+			name:   "host outside every zone is skipped",
+			zones:  []Zone{zoneExample},
+			active: hosts("app.unknown.net"),
+		},
+		{
+			name:   "look-alike domain does not match the zone",
+			zones:  []Zone{zoneExample},
+			active: hosts("notexample.com", "app.notexample.com"),
+		},
+		{
+			name:       "zone apex matches its zone",
+			zones:      []Zone{zoneExample},
+			active:     hosts("example.com"),
+			wantState:  []string{"z1/example.com=10.0.0.1(A)"},
+			wantWrites: []string{"POST /dns/zones/z1/records"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:       "nested zones: host goes to the most specific zone",
+			zones:      []Zone{zoneExample, zoneSub},
+			active:     hosts("a.sub.example.com", "b.example.com"),
+			wantState:  []string{"z1/b.example.com=10.0.0.1(A)", "z2/a.sub.example.com=10.0.0.1(A)"},
+			wantWrites: []string{"POST /dns/zones/z1/records", "POST /dns/zones/z2/records"},
+			wantReads:  []string{"GET /dns/zones/z1/records", "GET /dns/zones/z2/records"},
+		},
+		{
+			name:       "hosts spread over several zones",
+			zones:      []Zone{zoneExample, zoneOther},
+			active:     hosts("a.example.com", "b.other.org"),
+			wantState:  []string{"z1/a.example.com=10.0.0.1(A)", "z3/b.other.org=10.0.0.1(A)"},
+			wantWrites: []string{"POST /dns/zones/z1/records", "POST /dns/zones/z3/records"},
+			wantReads:  []string{"GET /dns/zones/z1/records", "GET /dns/zones/z3/records"},
+		},
+		{
+			name:       "cleanup deletes a stale record we own",
+			zones:      []Zone{zoneExample},
+			existing:   map[string][]Record{"z1": {stale}},
+			active:     hosts(),
+			cleanup:    true,
+			wantWrites: []string{"DELETE /dns/zones/z1/records/r9"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:      "cleanup keeps ignored hosts",
+			zones:     []Zone{zoneExample},
+			existing:  map[string][]Record{"z1": {stale}},
+			ignored:   hosts("gone.example.com"),
+			cleanup:   true,
+			wantState: []string{"z1/gone.example.com=10.0.0.1(A)"},
+			wantReads: []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:  "cleanup keeps records it does not own",
+			zones: []Zone{zoneExample},
+			existing: map[string][]Record{"z1": {
+				{ID: "r1", Name: "elsewhere.example.com", Type: "A", Content: "192.168.1.1"},
+				{ID: "r2", Name: "cname.example.com", Type: "CNAME", Content: "10.0.0.1"},
+			}},
+			cleanup:   true,
+			wantState: []string{"z1/cname.example.com=10.0.0.1(CNAME)", "z1/elsewhere.example.com=192.168.1.1(A)"},
+			wantReads: []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:      "without cleanup, stale records stay and idle zones are not read",
+			zones:     []Zone{zoneExample, zoneOther},
+			existing:  map[string][]Record{"z1": {stale}},
+			active:    hosts(),
+			wantState: []string{"z1/gone.example.com=10.0.0.1(A)"},
+		},
+		{
+			name:      "with cleanup, every zone is read even without hosts",
+			zones:     []Zone{zoneExample, zoneOther},
+			cleanup:   true,
+			wantReads: []string{"GET /dns/zones/z1/records", "GET /dns/zones/z3/records"},
+		},
+		{
+			name:     "dry run writes nothing",
+			zones:    []Zone{zoneExample},
+			existing: map[string][]Record{"z1": {stale, {ID: "r1", Name: "app.example.com", Type: "A", Content: "10.9.9.9"}}},
+			active:   hosts("app.example.com", "new.example.com"),
+			cleanup:  true,
+			dryRun:   true,
+			wantState: []string{
+				"z1/app.example.com=10.9.9.9(A)",
+				"z1/gone.example.com=10.0.0.1(A)",
+			},
+			wantReads: []string{"GET /dns/zones/z1/records"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeNetBird(t, tc.zones...)
+			for z, recs := range tc.existing {
+				f.records[z] = append([]Record(nil), recs...)
+			}
+			c := newTestClient(t, srv, config.Pipeline{}, tc.dryRun)
+			f.resetCalls()
+
+			if err := c.Sync(tc.active, tc.ignored, "10.0.0.1", tc.cleanup); err != nil {
+				t.Fatalf("Sync() = %v", err)
+			}
+			if got := f.state(); !reflect.DeepEqual(got, tc.wantState) {
+				t.Errorf("records = %v, want %v", got, tc.wantState)
+			}
+			if got := f.writeCalls(); !reflect.DeepEqual(got, tc.wantWrites) {
+				t.Errorf("writes = %v, want %v", got, tc.wantWrites)
+			}
+			if got := f.readCalls(); !reflect.DeepEqual(got, tc.wantReads) {
+				t.Errorf("reads = %v, want %v", got, tc.wantReads)
+			}
+		})
+	}
+}
+
+func TestSyncErrors(t *testing.T) {
+	existing := []Record{
+		{ID: "r1", Name: "app.example.com", Type: "A", Content: "10.9.9.9"},
+		{ID: "r9", Name: "gone.example.com", Type: "A", Content: "10.0.0.1"},
+	}
+	tests := []struct {
+		name  string
+		setup func(f *fakeNetBird, c *Client, srv *httptest.Server)
+	}{
+		{"listing records fails", func(f *fakeNetBird, _ *Client, _ *httptest.Server) {
+			f.fail["GET /dns/zones/z1/records"] = 500
+		}},
+		{"listing records returns malformed JSON", func(f *fakeNetBird, _ *Client, _ *httptest.Server) {
+			f.badJSON["GET /dns/zones/z1/records"] = true
+		}},
+		{"create fails", func(f *fakeNetBird, _ *Client, _ *httptest.Server) {
+			f.fail["POST /dns/zones/z1/records"] = 500
+		}},
+		{"update fails", func(f *fakeNetBird, _ *Client, _ *httptest.Server) {
+			f.fail["PUT /dns/zones/z1/records/r1"] = 500
+		}},
+		{"delete fails", func(f *fakeNetBird, _ *Client, _ *httptest.Server) {
+			f.fail["DELETE /dns/zones/z1/records/r9"] = 500
+		}},
+		{"API unreachable", func(_ *fakeNetBird, _ *Client, srv *httptest.Server) {
+			srv.Close()
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeNetBird(t, zoneExample)
+			f.records["z1"] = append([]Record(nil), existing...)
+			c := newTestClient(t, srv, config.Pipeline{}, false)
+			tc.setup(f, c, srv)
+			if err := c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true); err == nil {
+				t.Error("Sync() = nil, want error")
+			}
+		})
 	}
 
-	// Test the pure extraction logic (No HTTP calls!)
-	active, ignored := provider.SelectHosts(services, config.Pipeline{}, "internal")
+	t.Run("a failing zone does not stop the others", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample, zoneOther)
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+		f.fail["GET /dns/zones/z1/records"] = 500
+		if err := c.Sync(hosts("a.example.com", "b.other.org"), nil, "10.0.0.1", false); err == nil {
+			t.Error("Sync() = nil, want error")
+		}
+		if got, want := f.state(), []string{"z3/b.other.org=10.0.0.1(A)"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
 
-	expectedActive := map[string]bool{
-		"app.internal.zone": true,
-		"admin1.zone":       true,
-		"admin2.zone":       true,
-	}
+	t.Run("a failing write does not stop the other writes", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		f.records["z1"] = append([]Record(nil), existing...)
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+		f.fail["PUT /dns/zones/z1/records/r1"] = 500
+		_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true)
+		want := []string{"z1/app.example.com=10.9.9.9(A)", "z1/new.example.com=10.0.0.1(A)"}
+		if got := f.state(); !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
+}
 
-	expectedIgnored := map[string]bool{
-		"api.internal.zone": true,
-	}
+func svc(name string, labels map[string]string) core.Service {
+	return traefik.ServiceFromLabels(name, labels)
+}
 
-	if !reflect.DeepEqual(active, expectedActive) {
-		t.Errorf("AST Parsing Active Hosts Failed.\nExpected: %v\nGot: %v", expectedActive, active)
-	}
+func TestProcess(t *testing.T) {
+	web := svc("web", map[string]string{"traefik.http.routers.web.rule": "Host(`web.example.com`)"})
+	api := svc("api", map[string]string{"traefik.http.routers.api.rule": "Host(`api.example.com`)"})
+	apiIgnored := svc("api", map[string]string{
+		"traefik.http.routers.api.rule": "Host(`api.example.com`)",
+		"mesh.managed":                  "false",
+	})
 
-	if !reflect.DeepEqual(ignored, expectedIgnored) {
-		t.Errorf("AST Parsing Ignored Hosts Failed.\nExpected: %v\nGot: %v", expectedIgnored, ignored)
-	}
+	t.Run("without config it does nothing", func(t *testing.T) {
+		if err := (&Client{}).Process([]core.Service{web}); err != nil {
+			t.Errorf("Process() = %v", err)
+		}
+	})
+
+	t.Run("syncs once, then only when hosts change", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+
+		steps := []struct {
+			name       string
+			services   []core.Service
+			wantSync   bool
+			wantWrites int
+		}{
+			{"first run creates web", []core.Service{web}, true, 1},
+			{"same input makes no calls", []core.Service{web}, false, 0},
+			{"new host is created", []core.Service{web, api}, true, 1},
+			{"marking a host ignored triggers a sync", []core.Service{web, apiIgnored}, true, 0},
+			{"same input again makes no calls", []core.Service{web, apiIgnored}, false, 0},
+		}
+		for _, s := range steps {
+			f.resetCalls()
+			if err := c.Process(s.services); err != nil {
+				t.Fatalf("%s: Process() = %v", s.name, err)
+			}
+			if synced := len(f.readCalls()) > 0; synced != s.wantSync {
+				t.Errorf("%s: synced = %v, want %v", s.name, synced, s.wantSync)
+			}
+			if got := len(f.writeCalls()); got != s.wantWrites {
+				t.Errorf("%s: %d writes, want %d", s.name, got, s.wantWrites)
+			}
+		}
+	})
+
+	t.Run("a failed sync is retried on the next run", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+		f.fail["POST /dns/zones/z1/records"] = 503
+
+		if err := c.Process([]core.Service{web}); err == nil {
+			t.Fatal("Process() = nil, want error while the API fails")
+		}
+		delete(f.fail, "POST /dns/zones/z1/records")
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatalf("Process() = %v", err)
+		}
+		if got, want := f.state(), []string{"z1/web.example.com=10.0.0.1(A)"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("applies the pipeline filter", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		p := config.Pipeline{FilterLabel: "mesh.dns.scope", FilterValue: "internal"}
+		c := newTestClient(t, srv, p, false)
+		tagged := svc("tagged", map[string]string{
+			"traefik.http.routers.t.rule": "Host(`tagged.example.com`)",
+			"mesh.dns.scope":              "internal",
+		})
+		if err := c.Process([]core.Service{web, tagged}); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := f.state(), []string{"z1/tagged.example.com=10.0.0.1(A)"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("passes target and cleanup from config", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		f.records["z1"] = []Record{{ID: "r9", Name: "gone.example.com", Type: "A", Content: "10.0.0.1"}}
+		c := newTestClient(t, srv, config.Pipeline{Cleanup: true}, false)
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := f.state(), []string{"z1/web.example.com=10.0.0.1(A)"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
 }

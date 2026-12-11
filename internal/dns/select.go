@@ -29,7 +29,10 @@ func SelectHosts(services []core.Service, p config.Pipeline, scope string) (acti
 				bucket = ignored
 			}
 			for _, h := range hosts {
-				bucket[h] = true
+				// DNS names are case-insensitive and APIs return them lowercase without the root dot.
+				if h = strings.TrimSuffix(strings.ToLower(h), "."); h != "" {
+					bucket[h] = true
+				}
 			}
 		}
 	}
