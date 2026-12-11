@@ -20,8 +20,8 @@ func TestBuildPayload_AdvancedOverrides(t *testing.T) {
 	c := &Client{} // Empty client to test the pure function
 
 	svc := core.Service{
-		ContainerName: "core-database",
-		Hosts:         []string{"db.local"},
+		Name:  "core-database",
+		Hosts: []string{"db.local"},
 		Labels: map[string]string{
 			"mesh.gatus.name":           "Primary DB",
 			"mesh.gatus.group":          "Backend",
@@ -35,7 +35,7 @@ func TestBuildPayload_AdvancedOverrides(t *testing.T) {
 			"mesh.gatus.headers":        "Authorization: Bearer token, Content-Type: application/json",
 		},
 	}
-	router := Router{Name: "api", Rule: "Host(`db.local`)"}
+	router := core.Router{Name: "api", Hosts: []string{"db.local"}}
 
 	payload := c.buildPayload(svc, router)
 
@@ -85,11 +85,11 @@ func TestBuildPayload_AdvancedOverrides(t *testing.T) {
 func TestBuildPayload_Defaults(t *testing.T) {
 	c := &Client{}
 	svc := core.Service{
-		ContainerName: "default-app",
-		Hosts:         []string{"app.local"},
-		Labels:        map[string]string{}, // No Gatus labels
+		Name:   "default-app",
+		Hosts:  []string{"app.local"},
+		Labels: map[string]string{}, // No Gatus labels
 	}
-	router := Router{Name: "web", Rule: ""}
+	router := core.Router{Name: "web"}
 
 	payload := c.buildPayload(svc, router)
 

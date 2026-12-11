@@ -5,7 +5,7 @@
 ![Version](https://img.shields.io/github/v/release/wolf-infra/traefik-mesh-companion?color=orange)
 ![License](https://img.shields.io/badge/license-GNU%20GPLv3-green)
 
-Traefik Mesh Companion is a lightweight, automated synchronizer for Traefik. It monitors the local Docker socket and automatically synchronizes Traefik routing labels to external DNS providers, Mesh VPN networks, and Uptime Monitoring services.
+Traefik Mesh Companion is a lightweight, automated synchronizer for Traefik. It watches the local Docker socket **or** a Kubernetes cluster (`Ingress` and Traefik `IngressRoute`) and automatically synchronizes Traefik routes to external DNS providers, Mesh VPN networks, and Uptime Monitoring services.
 
 It is designed to facilitate Split-Horizon DNS in edge deployments and fully automate infrastructure observability without requiring manual dashboard configuration.
 
@@ -67,6 +67,55 @@ services:
       - KUMA_GLOBAL_STATUS_PAGE_DOMAIN=status.your-domain.ca
 ```
 
+## Quick Start (Kubernetes)
+
+Set `WATCHER=kubernetes` and the companion discovers services from the API server instead of the Docker socket (K3s/containerd has none). It reads:
+
+| Object | Hosts | Entrypoints | Router name |
+| :--- | :--- | :--- | :--- |
+| `networking.k8s.io/v1` `Ingress` | `spec.rules[].host` (wildcards skipped) | annotation `traefik.ingress.kubernetes.io/router.entrypoints` | `<namespace>-<name>` |
+| `traefik.io/v1alpha1` `IngressRoute` | `Host(...)` in `spec.routes[].match` | `spec.entryPoints` | `<namespace>-<name>`, plus `-<index>` if it has several routes |
+
+Dots in names become `-`. Services are named `<namespace>/<name>`. Annotations starting with `mesh.` act exactly like Docker labels (see [Manual Overrides](#️-manual-overrides--labels)). If the IngressRoute CRD isn't installed, the companion logs it once and carries on with Ingresses.
+
+> Kubernetes caps unprefixed annotation keys at 63 characters, so router-level keys like `mesh.routers.<ns>-<name>.kuma.accepted_status_codes` often don't fit. Since one object is one service, prefer the service-level form (`mesh.kuma.<property>`).
+
+```bash
+# Review the env block (DRY_RUN defaults to "true" in this manifest), then:
+kubectl create namespace traefik-mesh-companion
+kubectl -n traefik-mesh-companion create secret generic traefik-mesh-companion \
+  --from-literal=CLOUDFLARE_API_TOKEN=... --from-literal=KUMA_URL=... \
+  --from-literal=KUMA_USERNAME=... --from-literal=KUMA_PASSWORD=...
+kubectl apply -f deploy/kubernetes/traefik-mesh-companion.yaml
+kubectl -n traefik-mesh-companion logs deploy/traefik-mesh-companion -f
+```
+
+The manifest ([`deploy/kubernetes/traefik-mesh-companion.yaml`](deploy/kubernetes/traefik-mesh-companion.yaml)) runs one replica as non-root with a read-only root filesystem, in a `restricted` Pod Security namespace. Its RBAC is read-only and limited to what it discovers:
+
+```yaml
+rules:
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch]
+  - apiGroups: [traefik.io]
+    resources: [ingressroutes]
+    verbs: [get, list, watch]
+```
+
+**Internal vs. external in Kubernetes:** every host is internal by default. Expose one to the external pipeline (e.g. Cloudflare Tunnel CNAMEs) with an annotation:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: blog
+  annotations:
+    mesh.dns.external: "true"    # publish to Cloudflare
+    mesh.kuma.url: "/health"     # same overrides as Docker labels
+```
+
+The companion never touches certificates: cert-manager (or whatever you use) keeps owning TLS. With a single replica, set `KUMA_COORDINATOR_MODE=server` (the manifest does).
+
 ## 🌐 Advanced Setup: Distributed Mesh (Coordinator Pattern)
 
 When running the companion across multiple edge servers (e.g., `roma`, `firenze`), you will encounter an Uptime Kuma API race condition if all nodes attempt to write to the Status Page UI simultaneously. 
@@ -95,11 +144,14 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 | `SYNC_INTERVAL` | `1m` | Interval for the full background synchronization loop. |
 | `DRY_RUN` | `false` | If true, logs API actions instead of executing them. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
+| `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `netbird` | Provider for the internal network. Set to `none` to disable. |
-| `INTERNAL_FILTER` | `traefik` | The Traefik label value that triggers an internal sync. |
+| `INTERNAL_FILTER_LABEL` | *(none)* | Label to filter internal routers on. Unset = every router is internal. |
+| `INTERNAL_FILTER` | `traefik` | Value(s) of `INTERNAL_FILTER_LABEL` that select a router (only used when the label is set). |
 | `INTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned internal records. |
 | `EXTERNAL_PROVIDER` | `none` | Provider for the external network (e.g., `cloudflare`). |
-| `EXTERNAL_FILTER` | `https` | The Traefik label value that triggers an external sync. |
+| `EXTERNAL_FILTER_LABEL` | Docker: `traefik.http.routers.*.entrypoints`<br>Kubernetes: `mesh.dns.external` | Label to filter external routers on. `*` is the router name; a key without `*` is read at service level. |
+| `EXTERNAL_FILTER` | Docker: `https`<br>Kubernetes: `true` | Comma-separated values; a router matches if its label value contains one of them. |
 | `EXTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned external records. |
 
 ### Monitoring Providers
@@ -169,9 +221,10 @@ Apply these suffixes to the hierarchy above to override global defaults.
 | `accepted_status_codes` | `200, 302` | Enforce specific status codes (comma-separated). |
 
 ### 🌐 DNS Overrides
-* `mesh.routers.<name>.managed=false`: Completely ignore this router for all pipelines (DNS & Monitoring).
-* `mesh.dns.internal`: `true/false` to force-enable/disable internal Mesh DNS sync.
-* `mesh.dns.external`: `true/false` to force-enable/disable public Cloudflare sync.
+These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`) for every pipeline:
+* `managed=false`: Ignore this router everywhere. Its DNS records are left untouched (never created, never cleaned up) and it gets no monitor.
+* `dns.internal`: `true/false` to force-enable/disable internal Mesh DNS sync, regardless of the filter.
+* `dns.external`: `true/false` to force-enable/disable public Cloudflare sync, regardless of the filter.
 
 ## 📦 Releases & Versioning
 

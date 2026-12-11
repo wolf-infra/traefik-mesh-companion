@@ -27,7 +27,7 @@ func NewCoordinator(cfg *Config, sm *StatusPageManager) *Coordinator {
 		cfg:           cfg,
 		statusManager: sm,
 		// Buffer up to 100 requests to prevent blocking
-		attachQueue:   make(chan AttachPayload, 100), 
+		attachQueue: make(chan AttachPayload, 100),
 	}
 
 	if cfg.CoordinatorMode == "server" {
@@ -81,7 +81,7 @@ func (c *Coordinator) RequestAttach(payload AttachPayload) {
 		return
 	}
 
-	// If we are a client, send the request to the server	
+	// If we are a client, send the request to the server
 	body, _ := json.Marshal(payload)
 	url := c.cfg.CoordinatorURL + "/api/kuma/attach"
 

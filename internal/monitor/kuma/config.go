@@ -20,7 +20,7 @@ type Config struct {
 	CoordinatorPort string
 
 	// Status Page Configuration
-	GlobalStatusPageSlug string
+	GlobalStatusPageSlug   string
 	GlobalStatusPageDomain string
 
 	DefaultTags []string
@@ -59,7 +59,7 @@ func LoadConfig() *Config {
 		CoordinatorURL:  getEnvString("KUMA_COORDINATOR_URL", ""),
 		CoordinatorPort: getEnvString("KUMA_COORDINATOR_PORT", "8080"),
 
-		GlobalStatusPageSlug: getEnvString("KUMA_GLOBAL_STATUS_PAGE", "none"),
+		GlobalStatusPageSlug:   getEnvString("KUMA_GLOBAL_STATUS_PAGE", "none"),
 		GlobalStatusPageDomain: getEnvString("KUMA_GLOBAL_STATUS_PAGE_DOMAIN", ""),
 
 		DefaultTags: getEnvStringSlice("KUMA_DEFAULT_TAGS", []string{}),

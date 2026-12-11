@@ -1,75 +1,29 @@
 package kuma
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
 )
-
-type Router struct {
-	Name string
-	Rule string
-}
-
-// extractRouters parses raw Traefik labels into a list of Routers.
-func extractRouters(labels map[string]string) []Router {
-	var routers []Router
-	for k, v := range labels {
-		if strings.HasPrefix(k, "traefik.http.routers.") && strings.HasSuffix(k, ".rule") {
-			parts := strings.Split(k, ".")
-			if len(parts) >= 5 {
-				routers = append(routers, Router{
-					Name: parts[3],
-					Rule: v,
-				})
-			}
-		}
-	}
-	// Dummy router for worker containers without HTTP rules
-	if len(routers) == 0 {
-		routers = append(routers, Router{Name: "default", Rule: ""})
-	}
-	return routers
-}
 
 // getMeshLabel handles the hierarchy: Router Override > Global Service Label
 func getMeshLabel(svc core.Service, routerName string, key string) string {
-	if routerName != "default" {
-		routerKumaKey := fmt.Sprintf("mesh.routers.%s.kuma.%s", routerName, key)
-		if val, ok := svc.Labels[routerKumaKey]; ok {
-			return val
-		}
-		routerMeshKey := fmt.Sprintf("mesh.routers.%s.%s", routerName, key)
-		if val, ok := svc.Labels[routerMeshKey]; ok {
-			return val
-		}
+	if routerName == "default" {
+		routerName = ""
 	}
-
-	globalKumaKey := fmt.Sprintf("mesh.kuma.%s", key)
-	if val, ok := svc.Labels[globalKumaKey]; ok {
-		return val
-	}
-
-	globalMeshKey := fmt.Sprintf("mesh.%s", key)
-	if val, ok := svc.Labels[globalMeshKey]; ok {
-		return val
-	}
-	return ""
+	return svc.Lookup(routerName, "kuma."+key, key)
 }
 
 // resolveMonitorURL purely handles AST parsing and relative/absolute overrides
-func resolveMonitorURL(svc core.Service, router Router) string {
-	hosts, paths := traefik.ParseRule(router.Rule)
+func resolveMonitorURL(svc core.Service, router core.Router) string {
 	basePath := ""
-	if len(paths) > 0 {
-		basePath = paths[0]
+	if len(router.Paths) > 0 {
+		basePath = router.Paths[0]
 	}
 
 	detectedURL := ""
-	if len(hosts) > 0 {
-		detectedURL = "https://" + hosts[0] + basePath
+	if len(router.Hosts) > 0 {
+		detectedURL = "https://" + router.Hosts[0] + basePath
 	} else if len(svc.Hosts) > 0 {
 		detectedURL = "https://" + svc.Hosts[0]
 	}

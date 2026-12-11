@@ -15,3 +15,12 @@ type Endpoint struct {
 	URL   string
 	Group string
 }
+
+// Routers returns the service routers, or a single "default" router for
+// services without HTTP routes (so service-level monitors still apply).
+func Routers(svc core.Service) []core.Router {
+	if len(svc.Routers) == 0 {
+		return []core.Router{{Name: "default"}}
+	}
+	return svc.Routers
+}

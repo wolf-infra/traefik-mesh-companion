@@ -13,8 +13,22 @@ func TestLoad_Defaults(t *testing.T) {
 	t.Setenv("MONITOR_PROVIDER", "")
 	t.Setenv("INTERNAL_PROVIDER", "")
 	t.Setenv("EXTERNAL_PROVIDER", "")
+	t.Setenv("WATCHER", "")
+	t.Setenv("INTERNAL_FILTER_LABEL", "")
+	t.Setenv("EXTERNAL_FILTER_LABEL", "")
+	t.Setenv("EXTERNAL_FILTER", "")
 
 	cfg := Load()
+
+	if cfg.Watcher != "docker" {
+		t.Errorf("Expected default Watcher 'docker', got '%s'", cfg.Watcher)
+	}
+	if cfg.Internal.FilterLabel != "" {
+		t.Errorf("Expected no internal filter label by default, got '%s'", cfg.Internal.FilterLabel)
+	}
+	if cfg.External.FilterLabel != "traefik.http.routers.*.entrypoints" || cfg.External.FilterValue != "https" {
+		t.Errorf("Unexpected Docker external filter: %s=%s", cfg.External.FilterLabel, cfg.External.FilterValue)
+	}
 
 	// Core Defaults
 	if cfg.LogLevel != "info" {
@@ -103,5 +117,26 @@ func TestParseDuration_InvalidFallback(t *testing.T) {
 
 	if cfg.SyncInterval != 1*time.Minute {
 		t.Errorf("Expected fallback 1m for invalid duration, got %v", cfg.SyncInterval)
+	}
+}
+
+func TestLoad_KubernetesDefaults(t *testing.T) {
+	t.Setenv("WATCHER", "Kubernetes")
+	t.Setenv("EXTERNAL_FILTER_LABEL", "")
+	t.Setenv("EXTERNAL_FILTER", "")
+
+	cfg := Load()
+
+	if cfg.Watcher != "kubernetes" {
+		t.Errorf("Expected Watcher 'kubernetes', got '%s'", cfg.Watcher)
+	}
+	if cfg.External.FilterLabel != "mesh.dns.external" || cfg.External.FilterValue != "true" {
+		t.Errorf("Unexpected Kubernetes external filter: %s=%s", cfg.External.FilterLabel, cfg.External.FilterValue)
+	}
+
+	t.Setenv("EXTERNAL_FILTER_LABEL", "traefik.http.routers.*.entrypoints")
+	t.Setenv("EXTERNAL_FILTER", "public")
+	if cfg := Load(); cfg.External.FilterLabel != "traefik.http.routers.*.entrypoints" || cfg.External.FilterValue != "public" {
+		t.Errorf("Explicit filter must override Kubernetes defaults, got %s=%s", cfg.External.FilterLabel, cfg.External.FilterValue)
 	}
 }
