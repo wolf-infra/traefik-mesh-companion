@@ -15,7 +15,7 @@ type Config struct {
 	AutoEnable bool
 
 	// Coordinator
-	CoordinatorMode string // "master", "follower", or ""
+	CoordinatorMode string // "server" or "client" (the default)
 	CoordinatorURL  string
 	CoordinatorPort string
 
@@ -99,9 +99,14 @@ func getEnvStringSlice(key string, fallback []string) []string {
 	if val == "" {
 		return fallback
 	}
-	parts := strings.Split(val, ",")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
+	var parts []string
+	for _, p := range strings.Split(val, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) == 0 {
+		return fallback
 	}
 	return parts
 }

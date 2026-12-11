@@ -16,90 +16,113 @@ type AttachPayload struct {
 	Labels      map[string]string `json:"labels"`
 }
 
+// Coordinator serializes status page updates. In server mode it owns a queue (fed locally and
+// over HTTP by clients); in client mode it forwards requests to the server. A client without a
+// server URL runs standalone and keeps its own queue.
 type Coordinator struct {
 	cfg           *Config
 	statusManager *StatusPageManager
 	attachQueue   chan AttachPayload
+	settle        time.Duration // pause between updates so Kuma's database settles
+	http          *http.Client
 }
 
 func NewCoordinator(cfg *Config, sm *StatusPageManager) *Coordinator {
 	c := &Coordinator{
 		cfg:           cfg,
 		statusManager: sm,
-		// Buffer up to 100 requests to prevent blocking
-		attachQueue: make(chan AttachPayload, 100),
+		attachQueue:   make(chan AttachPayload, 100),
+		settle:        500 * time.Millisecond,
+		http:          &http.Client{Timeout: 5 * time.Second},
 	}
 
-	if cfg.CoordinatorMode == "server" {
+	switch {
+	case cfg.CoordinatorMode == "server":
 		go c.startServer()
+		go c.processQueue()
+	case cfg.CoordinatorURL == "":
+		slog.Info("No KUMA_COORDINATOR_URL set, managing status pages locally")
 		go c.processQueue()
 	}
 
 	return c
 }
 
+// local reports whether this instance processes the queue itself.
+func (c *Coordinator) local() bool {
+	return c.cfg.CoordinatorMode == "server" || c.cfg.CoordinatorURL == ""
+}
+
 // processQueue ensures only ONE status page update happens at a time
 func (c *Coordinator) processQueue() {
 	for payload := range c.attachQueue {
-		slog.Info("Coordinator processing queued attach request", "monitor", payload.MonitorName)
+		slog.Debug("Coordinator processing queued attach request", "monitor", payload.MonitorName)
 		c.statusManager.ProcessStatusPages(context.Background(), payload.MonitorID, payload.MonitorName, payload.Hosts, payload.Labels)
-		// Small buffer to let Uptime Kuma's database settle
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(c.settle)
 	}
+}
+
+// enqueue adds a request without blocking. Every sync cycle re-sends its requests, so one
+// dropped while the queue is full is retried on the next cycle.
+func (c *Coordinator) enqueue(payload AttachPayload) bool {
+	select {
+	case c.attachQueue <- payload:
+		return true
+	default:
+		slog.Warn("Coordinator queue full, dropping attach request until next cycle", "monitor", payload.MonitorName)
+		return false
+	}
+}
+
+func (c *Coordinator) handleAttach(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var payload AttachPayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return
+	}
+
+	if !c.enqueue(payload) {
+		http.Error(w, "Queue full", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }
 
 func (c *Coordinator) startServer() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/kuma/attach", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
+	mux.HandleFunc("/api/kuma/attach", c.handleAttach)
 
-		var payload AttachPayload
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			http.Error(w, "Bad request", http.StatusBadRequest)
-			return
-		}
-
-		// Push to the queue
-		c.attachQueue <- payload
-		w.WriteHeader(http.StatusAccepted)
-	})
-
-	addr := ":" + c.cfg.CoordinatorPort
 	slog.Info("Starting Kuma Coordinator Master API", "port", c.cfg.CoordinatorPort)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := http.ListenAndServe(":"+c.cfg.CoordinatorPort, mux); err != nil {
 		slog.Error("Coordinator server failed", "error", err)
 	}
 }
 
 func (c *Coordinator) RequestAttach(payload AttachPayload) {
-	// If we are the server, process locally/queue it
-	if c.cfg.CoordinatorMode == "server" {
-		c.attachQueue <- payload
+	if c.local() {
+		c.enqueue(payload)
 		return
 	}
 
-	// If we are a client, send the request to the server
+	// Client mode: send the request to the server
 	body, _ := json.Marshal(payload)
 	url := c.cfg.CoordinatorURL + "/api/kuma/attach"
 
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Post(url, "application/json", bytes.NewBuffer(body))
+	resp, err := c.http.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
 		slog.Error("Client failed to reach Coordinator Server", "url", url, "error", err)
 		return
 	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			slog.Warn("Failed to close response body", "error", closeErr)
-		}
-	}()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusAccepted {
 		slog.Warn("Coordinator Server rejected request", "status", resp.StatusCode)
-	} else {
-		slog.Debug("Delegated status page attachment to Server", "monitor", payload.MonitorName)
+		return
 	}
+	slog.Debug("Delegated status page attachment to Server", "monitor", payload.MonitorName)
 }

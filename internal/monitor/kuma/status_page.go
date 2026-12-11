@@ -3,19 +3,19 @@ package kuma
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 
-	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/statuspage"
 )
 
 type StatusPageManager struct {
-	client          *kumaClient.Client
+	client          kumaAPI
 	cfg             *Config
 	pageGroupsCache map[string][]statuspage.PublicGroup
 }
 
-func NewStatusPageManager(client *kumaClient.Client, cfg *Config) *StatusPageManager {
+func NewStatusPageManager(client kumaAPI, cfg *Config) *StatusPageManager {
 	return &StatusPageManager{
 		client:          client,
 		cfg:             cfg,
@@ -86,15 +86,7 @@ func (m *StatusPageManager) ensureDomainMapping(ctx context.Context, page *statu
 	cleanHost := strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
 
 	// Check if domain is already in the list to avoid duplicate API calls
-	found := false
-	for _, d := range page.DomainNameList {
-		if d == host {
-			found = true
-			break
-		}
-	}
-
-	if !found {
+	if !slices.Contains(page.DomainNameList, cleanHost) {
 		slog.Info("Enforcing domain mapping", "slug", page.Slug, "domain", cleanHost)
 		page.DomainNameList = append(page.DomainNameList, cleanHost)
 
@@ -121,7 +113,9 @@ func (m *StatusPageManager) BindDomain(ctx context.Context, slug string, domain 
 
 func (m *StatusPageManager) attachToGroup(ctx context.Context, page *statuspage.StatusPage, monitorID int64, monitorName, groupName string) {
 	if cached, ok := m.pageGroupsCache[page.Slug]; ok {
-		page.PublicGroupList = cached
+		// Work on a copy: editing the cached slices in place would mark the change as done
+		// even when the save below fails, and the monitor would never be added.
+		page.PublicGroupList = cloneGroups(cached)
 	}
 
 	changed := false
@@ -216,4 +210,14 @@ func (m *StatusPageManager) getPagesFromLabels(labels map[string]string) map[str
 		}
 	}
 	return pages
+}
+
+// cloneGroups deep-copies groups and their monitor lists.
+func cloneGroups(groups []statuspage.PublicGroup) []statuspage.PublicGroup {
+	out := make([]statuspage.PublicGroup, len(groups))
+	for i, g := range groups {
+		g.MonitorList = slices.Clone(g.MonitorList)
+		out[i] = g
+	}
+	return out
 }
