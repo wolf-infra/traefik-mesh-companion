@@ -70,10 +70,27 @@ func main() {
 	isHealthy := &atomic.Bool{}
 	isHealthy.Store(true) // Assume healthy on boot
 
-	slog.Info("Starting Traefik Mesh Companion", "version", Version, "log_level", cfg.LogLevel)
+	slog.Info("Starting Traefik Mesh Companion", "version", Version, "watcher", cfg.Watcher, "log_level", cfg.LogLevel)
 
 	if cfg.DryRun {
 		slog.Warn("DRY RUN MODE ENABLED. No remote state will be altered.")
+	}
+
+	// --- Watcher Initialization ---
+	// The watcher flips isHealthy whenever the discovery source (Docker socket or API server) is unreachable
+	var src watcher.Source
+	var err error
+	switch cfg.Watcher {
+	case "docker":
+		src, err = watcher.NewDocker()
+	case "kubernetes":
+		src, err = watcher.NewKubernetes()
+	default:
+		err = fmt.Errorf("unknown WATCHER %q (expected docker or kubernetes)", cfg.Watcher)
+	}
+	if err != nil {
+		slog.Error("Failed to initialize watcher", "watcher", cfg.Watcher, "error", err)
+		os.Exit(1)
 	}
 
 	// Create the Global Executor
@@ -145,13 +162,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// --- Watcher Initialization ---
-	// We pass isHealthy to the watcher so it can flip the switch if the Docker connection drops
-	w, err := watcher.NewWatcher(cfg, processors, isHealthy)
-	if err != nil {
-		slog.Error("Failed to initialize Docker watcher", "error", err)
-		os.Exit(1)
-	}
+	// --- Watcher ---
+	w := watcher.New(src, cfg.SyncInterval, processors, isHealthy)
 
 	// --- Background Services ---
 	healthServer := server.NewServer(

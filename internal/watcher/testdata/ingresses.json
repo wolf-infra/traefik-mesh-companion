@@ -1,0 +1,40 @@
+{
+  "kind": "IngressList",
+  "apiVersion": "networking.k8s.io/v1",
+  "metadata": {"resourceVersion": "1234"},
+  "items": [
+    {
+      "metadata": {
+        "name": "whoami",
+        "namespace": "default",
+        "annotations": {
+          "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+          "cert-manager.io/cluster-issuer": "letsencrypt",
+          "mesh.dns.external": "true",
+          "mesh.kuma.url": "/health"
+        }
+      },
+      "spec": {
+        "ingressClassName": "traefik",
+        "tls": [{"hosts": ["whoami.example.com"], "secretName": "whoami-tls"}],
+        "rules": [
+          {"host": "whoami.example.com", "http": {"paths": [{"path": "/", "pathType": "Prefix"}]}},
+          {"host": "who.example.com"},
+          {"host": "whoami.example.com"}
+        ]
+      }
+    },
+    {
+      "metadata": {"name": "my.app", "namespace": "media"},
+      "spec": {"rules": [{"host": "*.example.com"}, {"host": "jelly.example.com"}]}
+    },
+    {
+      "metadata": {"name": "default-backend", "namespace": "kube-system"},
+      "spec": {"defaultBackend": {"service": {"name": "x", "port": {"number": 80}}}}
+    },
+    {
+      "metadata": {"name": "wild", "namespace": "kube-system"},
+      "spec": {"rules": [{"host": "*.example.com"}]}
+    }
+  ]
+}

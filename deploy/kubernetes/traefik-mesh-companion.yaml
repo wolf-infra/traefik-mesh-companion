@@ -1,0 +1,83 @@
+# traefik-mesh-companion in Kubernetes (WATCHER=kubernetes).
+# Discovers Ingress + Traefik IngressRoute objects and syncs their hosts to
+# NetBird / Cloudflare / Uptime Kuma / Gatus. It never touches certificates.
+#
+# Tokens come from the Secret "traefik-mesh-companion" (create it yourself, e.g. a
+# SOPS-encrypted secret decrypted by Flux), with keys such as:
+#   NETBIRD_API_TOKEN, CLOUDFLARE_API_TOKEN, KUMA_URL, KUMA_USERNAME, KUMA_PASSWORD
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: traefik-mesh-companion
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: traefik-mesh-companion, namespace: traefik-mesh-companion }
+---
+# Read-only, and only the two kinds it discovers.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: traefik-mesh-companion }
+rules:
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch]
+  - apiGroups: [traefik.io]
+    resources: [ingressroutes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: traefik-mesh-companion }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: traefik-mesh-companion }
+subjects: [{ kind: ServiceAccount, name: traefik-mesh-companion, namespace: traefik-mesh-companion }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: traefik-mesh-companion, namespace: traefik-mesh-companion }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # one writer to DNS / Kuma at a time
+  selector: { matchLabels: { app: traefik-mesh-companion } }
+  template:
+    metadata: { labels: { app: traefik-mesh-companion } }
+    spec:
+      serviceAccountName: traefik-mesh-companion
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: companion
+          image: ghcr.io/wolf-infra/traefik-mesh-companion:stable
+          env:
+            - { name: WATCHER, value: kubernetes }
+            - { name: SYNC_INTERVAL, value: 1m }
+            - { name: DRY_RUN, value: "true" }          # flip to "false" once the logs look right
+            # Internal DNS: off by default, an AdGuard wildcard + NetBird nameserver group
+            # already resolve names. Set to "netbird" to manage per-host records instead.
+            - { name: INTERNAL_PROVIDER, value: none }
+            - { name: NETBIRD_TARGET_IP, value: 10.10.20.200 }   # Traefik's MetalLB IP
+            # External DNS: only objects annotated mesh.dns.external: "true".
+            - { name: EXTERNAL_PROVIDER, value: none }          # "cloudflare" to enable
+            - { name: CLOUDFLARE_TARGET_DOMAIN, value: your-tunnel-uuid.cfargotunnel.com }
+            - { name: EXTERNAL_CLEANUP, value: "false" }
+            # Monitoring
+            - { name: MONITOR_PROVIDER, value: none }           # "kuma" or "gatus"
+            - { name: KUMA_COORDINATOR_MODE, value: server }    # single replica: no coordinator peer
+          envFrom:
+            - secretRef: { name: traefik-mesh-companion, optional: true }
+          readinessProbe:   # fails while the API server is unreachable
+            exec: { command: [/companion, -health] }
+            periodSeconds: 30
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 5m, memory: 16Mi }
+            limits: { memory: 64Mi }

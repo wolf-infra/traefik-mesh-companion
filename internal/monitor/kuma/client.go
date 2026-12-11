@@ -10,7 +10,7 @@ import (
 	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	meshmonitor "github.com/wolf-361/traefik-mesh-companion/internal/monitor"
 )
 
 var _ core.Processor = (*Client)(nil)
@@ -165,13 +165,12 @@ func (c *Client) Process(services []core.Service) error {
 	cycleURLs := make(map[string]int64)
 
 	for _, svc := range services {
-		routers := extractRouters(svc.Labels)
+		routers := meshmonitor.Routers(svc)
 
 		for _, router := range routers {
 			if bindingSlug := getMeshLabel(svc, router.Name, "status_page_binding"); bindingSlug != "" {
-				hosts, _ := traefik.ParseRule(router.Rule)
-				if len(hosts) > 0 {
-					domain := hosts[0]
+				if len(router.Hosts) > 0 {
+					domain := router.Hosts[0]
 					if err := c.statusManager.BindDomain(context.Background(), bindingSlug, domain); err != nil {
 						slog.Warn("Failed to bind domain", "slug", bindingSlug, "domain", domain, "error", err)
 					}

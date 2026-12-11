@@ -10,7 +10,7 @@ import (
 )
 
 // buildHTTPMonitor translates our mesh config into a Kuma API payload
-func buildHTTPMonitor(cfg *Config, svc core.Service, router Router, resolvedURL string) *monitor.HTTP {
+func buildHTTPMonitor(cfg *Config, svc core.Service, router core.Router, resolvedURL string) *monitor.HTTP {
 	mon := &monitor.HTTP{
 		Base: monitor.Base{
 			Interval:      cfg.DefaultInterval,
@@ -30,7 +30,7 @@ func buildHTTPMonitor(cfg *Config, svc core.Service, router Router, resolvedURL 
 	if name := getMeshLabel(svc, router.Name, "name"); name != "" {
 		mon.Name = name
 	} else {
-		mon.Name = fmt.Sprintf("%s (%s)", svc.ContainerName, router.Name)
+		mon.Name = fmt.Sprintf("%s (%s)", svc.Name, router.Name)
 	}
 
 	// Advanced configuration mapping

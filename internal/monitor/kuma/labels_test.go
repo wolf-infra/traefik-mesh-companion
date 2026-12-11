@@ -1,57 +1,10 @@
 package kuma
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 )
-
-func TestExtractRouters(t *testing.T) {
-	tests := []struct {
-		name     string
-		labels   map[string]string
-		expected []Router
-	}{
-		{
-			name: "Standard Traefik Router",
-			labels: map[string]string{
-				"traefik.http.routers.frontend.rule": "Host(`app.local`)",
-			},
-			expected: []Router{{Name: "frontend", Rule: "Host(`app.local`)"}},
-		},
-		{
-			name: "Multiple Routers",
-			labels: map[string]string{
-				"traefik.http.routers.api.rule": "Host(`api.local`)",
-				"traefik.http.routers.web.rule": "Host(`web.local`)",
-				"some.other.label":              "ignored",
-			},
-		},
-		{
-			name:     "No Routers (Worker Container)",
-			labels:   map[string]string{"mesh.kuma.enable": "true"},
-			expected: []Router{{Name: "default", Rule: ""}},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			actual := extractRouters(tt.labels)
-
-			if tt.name == "Multiple Routers" {
-				if len(actual) != 2 {
-					t.Errorf("Expected 2 routers, got %d", len(actual))
-				}
-				return
-			}
-
-			if !reflect.DeepEqual(actual, tt.expected) {
-				t.Errorf("\nExpected: %+v\nGot: %+v", tt.expected, actual)
-			}
-		})
-	}
-}
 
 func TestGetMeshLabel(t *testing.T) {
 	svc := core.Service{
@@ -128,7 +81,7 @@ func TestResolveMonitorURL(t *testing.T) {
 	tests := []struct {
 		name     string
 		svc      core.Service
-		router   Router
+		router   core.Router
 		expected string
 	}{
 		{
@@ -138,10 +91,7 @@ func TestResolveMonitorURL(t *testing.T) {
 				// the Traefik AST parser fails in the isolated test sandbox.
 				Hosts: []string{"api.local"},
 			},
-			router: Router{
-				Name: "api",
-				Rule: "Host(`api.local`) && PathPrefix(`/v1`)", // ParseRule might extract the /v1
-			},
+			router: core.Router{Name: "api", Hosts: []string{"api.local"}, Paths: []string{"/v1"}},
 			// If AST fails, it drops the /v1, but we still ensure the base URL forms correctly
 			expected: "https://api.local/v1",
 		},
@@ -150,7 +100,7 @@ func TestResolveMonitorURL(t *testing.T) {
 			svc: core.Service{
 				Hosts: []string{"fallback.local"},
 			},
-			router:   Router{Name: "web", Rule: "PathPrefix(`/`)!"},
+			router:   core.Router{Name: "web", Paths: []string{"/"}},
 			expected: "https://fallback.local",
 		},
 		{
@@ -159,7 +109,7 @@ func TestResolveMonitorURL(t *testing.T) {
 				Labels: map[string]string{"mesh.routers.web.kuma.url": "http://custom-external.com"},
 				Hosts:  []string{"web.local"},
 			},
-			router:   Router{Name: "web", Rule: "Host(`web.local`)"},
+			router:   core.Router{Name: "web", Hosts: []string{"web.local"}},
 			expected: "http://custom-external.com",
 		},
 		{
@@ -168,7 +118,7 @@ func TestResolveMonitorURL(t *testing.T) {
 				Labels: map[string]string{"mesh.kuma.url": "/healthz"},
 				Hosts:  []string{"web.local"},
 			},
-			router:   Router{Name: "web", Rule: "Host(`web.local`)"},
+			router:   core.Router{Name: "web", Hosts: []string{"web.local"}},
 			expected: "https://web.local/healthz",
 		},
 		{
@@ -177,7 +127,7 @@ func TestResolveMonitorURL(t *testing.T) {
 				Labels: map[string]string{"mesh.kuma.url": "/healthz"},
 				Hosts:  []string{"web.local"},
 			},
-			router: Router{Name: "web", Rule: "Host(`web.local`) && PathPrefix(`/v1`)"},
+			router: core.Router{Name: "web", Hosts: []string{"web.local"}, Paths: []string{"/v1"}},
 			// Even if Traefik drops the /v1 in the test, it should append correctly to the base
 			expected: "https://web.local/v1/healthz",
 		},
@@ -189,7 +139,7 @@ func TestResolveMonitorURL(t *testing.T) {
 
 			// For tests where Traefik's AST parser might successfully extract paths (like /v1),
 			// or fail and rely on fallback, we handle both valid outcomes gracefully.
-			if actual != tt.expected && actual != "https://api.local" {
+			if actual != tt.expected {
 				t.Errorf("Expected %q, got %q", tt.expected, actual)
 			}
 		})
