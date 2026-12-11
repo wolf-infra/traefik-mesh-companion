@@ -1,0 +1,18 @@
+# Release notes sections (GitHub's generated notes, used by release-please). One line per pull
+# request, grouped by its label; label each pull request when opening it.
+changelog:
+  exclude:
+    labels: ["autorelease: pending", "autorelease: tagged"]
+  categories:
+    - title: Features
+      labels: ["enhancement"]
+    - title: Bug Fixes
+      labels: ["bug"]
+    - title: Dependencies
+      labels: ["dependencies"]
+    - title: Build and CI
+      labels: ["ci"]
+    - title: Docs
+      labels: ["documentation"]
+    - title: Other
+      labels: ["*"]
