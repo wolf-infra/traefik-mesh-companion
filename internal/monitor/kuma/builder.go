@@ -2,8 +2,11 @@ package kuma
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -20,7 +23,7 @@ func buildHTTPMonitor(cfg *Config, svc core.Service, router core.Router, resolve
 		},
 		HTTPDetails: monitor.HTTPDetails{
 			Method:              "GET",
-			AcceptedStatusCodes: cfg.DefaultAcceptedStatusCodes,
+			AcceptedStatusCodes: slices.Clone(cfg.DefaultAcceptedStatusCodes),
 			MaxRedirects:        cfg.DefaultMaxRedirects,
 			IgnoreTLS:           false,
 		},
@@ -74,12 +77,15 @@ func buildHTTPMonitor(cfg *Config, svc core.Service, router core.Router, resolve
 		}
 	}
 	if val := getMeshLabel(svc, router.Name, "accepted_status_codes"); val != "" {
-		rawCodes := strings.Split(val, ",")
-		cleanCodes := make([]string, 0, len(rawCodes))
-		for _, code := range rawCodes {
-			cleanCodes = append(cleanCodes, strings.TrimSpace(code))
+		var codes []string
+		for _, code := range strings.Split(val, ",") {
+			if code = strings.TrimSpace(code); code != "" {
+				codes = append(codes, code)
+			}
 		}
-		mon.AcceptedStatusCodes = cleanCodes
+		if len(codes) > 0 {
+			mon.AcceptedStatusCodes = codes
+		}
 	}
 
 	return mon
@@ -89,8 +95,8 @@ func buildHTTPMonitor(cfg *Config, svc core.Service, router core.Router, resolve
 func formatTitleFromSlug(slug string) string {
 	parts := strings.Split(slug, "-")
 	for i, part := range parts {
-		if len(part) > 0 {
-			parts[i] = strings.ToUpper(part[:1]) + part[1:]
+		if r, size := utf8.DecodeRuneInString(part); size > 0 {
+			parts[i] = string(unicode.ToUpper(r)) + part[size:]
 		}
 	}
 	return strings.Join(parts, " ")

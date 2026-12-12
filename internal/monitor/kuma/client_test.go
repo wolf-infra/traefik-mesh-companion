@@ -1,16 +1,393 @@
 package kuma
 
 import (
+	"context"
+	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	kumaClient "github.com/breml/go-uptime-kuma-client"
+	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
 )
 
-func TestClientInitializationWithoutConfig(t *testing.T) {
-	t.Setenv("KUMA_URL", "")
+func svc(name string, labels map[string]string) core.Service {
+	return traefik.ServiceFromLabels(name, labels)
+}
 
-	// If config is missing (because URL is blank), New() should gracefully return nil
-	client := New(nil)
-
-	if client != nil {
-		t.Errorf("Expected New() to return nil when config is missing, got a client")
+func enabled(name, rule string, extra ...string) core.Service {
+	labels := map[string]string{"traefik.http.routers." + name + ".rule": rule, "mesh.kuma.enable": "true"}
+	for i := 0; i+1 < len(extra); i += 2 {
+		labels[extra[i]] = extra[i+1]
 	}
+	return svc(name, labels)
+}
+
+func TestNew(t *testing.T) {
+	t.Run("missing config returns nil", func(t *testing.T) {
+		t.Setenv("KUMA_URL", "")
+		if c := New(nil); c != nil {
+			t.Errorf("New() = %+v, want nil", c)
+		}
+	})
+	t.Run("valid config starts connecting in the background", func(t *testing.T) {
+		shortConnectTimeout(t)
+		t.Setenv("KUMA_URL", "http://127.0.0.1:1") // nothing listens: the dial times out
+		t.Setenv("KUMA_USERNAME", "u")
+		t.Setenv("KUMA_PASSWORD", "p")
+		exec := core.NewExecutor(true)
+		c := New(exec)
+		if c == nil || c.exec != exec || c.tracked == nil || c.dial == nil {
+			t.Fatalf("client not wired: %+v", c)
+		}
+		waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return !c.connecting })
+		if c.client != nil {
+			t.Error("client should stay nil when the dial fails")
+		}
+	})
+}
+
+func TestName(t *testing.T) {
+	if got := (&Client{}).Name(); got != "Uptime Kuma" {
+		t.Errorf("Name() = %q", got)
+	}
+}
+
+// shortConnectTimeout makes dials to a dead address fail fast.
+func shortConnectTimeout(t *testing.T) {
+	old := connectTimeout
+	connectTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { connectTimeout = old })
+}
+
+func TestDialKumaFailure(t *testing.T) {
+	shortConnectTimeout(t)
+	api, err := dialKuma(context.Background(), "http://127.0.0.1:1", "u", "p")
+	if err == nil {
+		t.Fatal("dialKuma() = nil error, want a connection error")
+	}
+	if api != nil {
+		t.Errorf("dialKuma() returned a non-nil interface on error: %#v", api)
+	}
+}
+
+func TestDialKumaSuccess(t *testing.T) {
+	old := newKumaClient
+	t.Cleanup(func() { newKumaClient = old })
+	var gotURL string
+	var gotOpts int
+	newKumaClient = func(ctx context.Context, url, u, p string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
+		gotURL, gotOpts = url, len(opts)
+		return fakeKumaConstructor(ctx, url, u, p, opts...)
+	}
+	api, err := dialKuma(context.Background(), "http://kuma:3001", "u", "p")
+	if err != nil || api == nil {
+		t.Fatalf("dialKuma() = %v, %v", api, err)
+	}
+	if gotURL != "http://kuma:3001" || gotOpts != 1 {
+		t.Errorf("constructor called with url=%q and %d options, want the URL and a connect timeout", gotURL, gotOpts)
+	}
+}
+
+func TestEnsureConnected(t *testing.T) {
+	t.Run("connects in the background, then reports connected", func(t *testing.T) {
+		f := newFakeKuma()
+		release := make(chan struct{})
+		c := &Client{cfg: baseConfig(), tracked: map[string]int64{}}
+		c.cfg.CoordinatorMode = "client"
+		c.cfg.CoordinatorURL = "http://coordinator"
+		c.dial = func(context.Context, string, string, string) (kumaAPI, error) { <-release; return f, nil }
+
+		if err := c.ensureConnected(); err == nil {
+			t.Fatal("first call should report a background connection")
+		}
+		if err := c.ensureConnected(); err == nil {
+			t.Fatal("a call while connecting should report it")
+		}
+		close(release)
+		waitFor(t, func() bool { return c.ensureConnected() == nil })
+		if c.statusManager == nil || c.tagManager == nil || c.coordinator == nil || c.synced {
+			t.Errorf("managers not built after connecting: %+v", c)
+		}
+	})
+
+	t.Run("a failed dial is retried on the next call", func(t *testing.T) {
+		f := newFakeKuma()
+		var attempts atomic.Int32
+		c := &Client{cfg: baseConfig(), tracked: map[string]int64{}}
+		c.cfg.CoordinatorMode = "client"
+		c.cfg.CoordinatorURL = "http://coordinator"
+		c.dial = func(context.Context, string, string, string) (kumaAPI, error) {
+			if attempts.Add(1) == 1 {
+				return nil, errInjected
+			}
+			return f, nil
+		}
+		_ = c.ensureConnected()
+		waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return !c.connecting })
+		if c.client != nil {
+			t.Fatal("client set after a failed dial")
+		}
+		_ = c.ensureConnected()
+		waitFor(t, func() bool { return c.ensureConnected() == nil })
+		if attempts.Load() != 2 {
+			t.Errorf("dial attempts = %d, want 2", attempts.Load())
+		}
+	})
+}
+
+func TestSyncState(t *testing.T) {
+	t.Run("not connected yet: no error, sync deferred", func(t *testing.T) {
+		c := &Client{cfg: baseConfig(), tracked: map[string]int64{}}
+		c.dial = func(context.Context, string, string, string) (kumaAPI, error) { return nil, errInjected }
+		if err := c.SyncState(); err != nil {
+			t.Errorf("SyncState() = %v, want nil", err)
+		}
+	})
+
+	t.Run("loads monitors, tags, pages and seeds attached tags", func(t *testing.T) {
+		f := newFakeKuma()
+		f.tags["roma"] = tagOf(7, "roma")
+		web := f.addMonitor("web (web)", "https://web.example.com", 7)
+		f.addMonitor("no url", "")
+		f.addPage("home", groupOf("Services", web))
+		c := connectedClient(t, f, baseConfig(), false)
+
+		if err := c.SyncState(); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]int64{"https://web.example.comweb (web)": web}; !reflect.DeepEqual(c.tracked, want) {
+			t.Errorf("tracked = %v, want %v", c.tracked, want)
+		}
+		if !c.tagManager.attachedCache[web][7] {
+			t.Error("existing tag attachment not seeded")
+		}
+		if c.tagManager.tagsCache["roma"] != 7 {
+			t.Errorf("tag cache = %v", c.tagManager.tagsCache)
+		}
+		if len(c.statusManager.pageGroupsCache["home"]) != 1 {
+			t.Errorf("page cache = %v", c.statusManager.pageGroupsCache)
+		}
+		if !c.synced {
+			t.Error("synced not set")
+		}
+	})
+
+	t.Run("failing to list monitors drops the connection", func(t *testing.T) {
+		f := newFakeKuma()
+		f.fail["GetMonitors"] = errInjected
+		c := connectedClient(t, f, baseConfig(), false)
+		if err := c.SyncState(); err == nil {
+			t.Fatal("SyncState() = nil, want error")
+		}
+		if c.client != nil || c.synced {
+			t.Error("connection should be reset after GetMonitors fails")
+		}
+	})
+
+	t.Run("status page and tag failures are tolerated", func(t *testing.T) {
+		f := newFakeKuma()
+		f.fail["GetStatusPages"] = errInjected
+		f.fail["GetTags"] = errInjected
+		c := connectedClient(t, f, baseConfig(), false)
+		if err := c.SyncState(); err != nil {
+			t.Fatalf("SyncState() = %v, want nil", err)
+		}
+		if !c.synced {
+			t.Error("synced not set")
+		}
+	})
+}
+
+func TestProcess(t *testing.T) {
+	web := enabled("web", "Host(`web.example.com`)")
+
+	t.Run("not connected: nothing happens", func(t *testing.T) {
+		c := &Client{cfg: baseConfig(), tracked: map[string]int64{}}
+		c.dial = func(context.Context, string, string, string) (kumaAPI, error) { return nil, errInjected }
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Errorf("Process() = %v", err)
+		}
+	})
+
+	t.Run("lazily syncs before the first run", func(t *testing.T) {
+		f := newFakeKuma()
+		existing := f.addMonitor("web (web)", "https://web.example.com")
+		c := connectedClient(t, f, baseConfig(), false)
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		if f.countCalls("CreateMonitor") != 0 {
+			t.Error("an existing monitor must be reused, not re-created")
+		}
+		if c.tracked["https://web.example.comweb (web)"] != existing {
+			t.Errorf("tracked = %v", c.tracked)
+		}
+	})
+
+	t.Run("a failed lazy sync is reported", func(t *testing.T) {
+		f := newFakeKuma()
+		f.fail["GetMonitors"] = errInjected
+		c := connectedClient(t, f, baseConfig(), false)
+		if err := c.Process([]core.Service{web}); err == nil {
+			t.Error("Process() = nil, want error")
+		}
+	})
+
+	tests := []struct {
+		name       string
+		autoEnable bool
+		services   []core.Service
+		want       []string
+	}{
+		{"auto-enable off: only opted-in services", false, []core.Service{
+			web, svc("other", map[string]string{"traefik.http.routers.o.rule": "Host(`o.example.com`)"}),
+		}, []string{"web (web) -> https://web.example.com"}},
+		{"auto-enable on: opt-out via mesh.managed", true, []core.Service{
+			svc("a", map[string]string{"traefik.http.routers.a.rule": "Host(`a.example.com`)"}),
+			svc("b", map[string]string{"traefik.http.routers.b.rule": "Host(`b.example.com`)", "mesh.managed": "false"}),
+		}, []string{"a (a) -> https://a.example.com"}},
+		{"routers without a URL are skipped", true, []core.Service{{Name: "worker"}}, nil},
+		{"router-less service with hosts gets a default monitor", true, []core.Service{{Name: "svc", Hosts: []string{"svc.example.com"}}}, []string{
+			"svc (default) -> https://svc.example.com",
+		}},
+		{"two routers with the same URL and name share one monitor", true, []core.Service{
+			svc("dup", map[string]string{
+				"traefik.http.routers.a.rule": "Host(`same.example.com`)",
+				"traefik.http.routers.b.rule": "Host(`same.example.com`)",
+				"mesh.kuma.name":              "Same",
+			}),
+		}, []string{"Same -> https://same.example.com"}},
+		{"same URL with different names gets two monitors", true, []core.Service{
+			svc("one", map[string]string{"traefik.http.routers.a.rule": "Host(`same.example.com`)"}),
+			svc("two", map[string]string{"traefik.http.routers.b.rule": "Host(`same.example.com`)"}),
+		}, []string{"one (a) -> https://same.example.com", "two (b) -> https://same.example.com"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeKuma()
+			cfg := baseConfig()
+			cfg.AutoEnable = tc.autoEnable
+			c := connectedClient(t, f, cfg, false)
+			if err := c.Process(tc.services); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.monitorNames(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("monitors = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("later runs reuse monitors, even with allow_duplicates", func(t *testing.T) {
+		f := newFakeKuma()
+		c := connectedClient(t, f, baseConfig(), false)
+		dupOK := enabled("api", "Host(`api.example.com`)", "mesh.kuma.allow_duplicates", "true")
+		for range 3 {
+			if err := c.Process([]core.Service{web, dupOK}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := len(f.monitorNames()); n != 2 {
+			t.Errorf("%d monitors after 3 runs, want 2: %v", n, f.monitorNames())
+		}
+	})
+
+	t.Run("a failed create is reported and retried", func(t *testing.T) {
+		f := newFakeKuma()
+		c := connectedClient(t, f, baseConfig(), false)
+		f.fail["CreateMonitor"] = errInjected
+		if err := c.Process([]core.Service{web}); err == nil {
+			t.Fatal("Process() = nil, want error")
+		}
+		delete(f.fail, "CreateMonitor")
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.monitorNames()) != 1 {
+			t.Errorf("monitors = %v", f.monitorNames())
+		}
+	})
+
+	t.Run("dry run creates, tags and attaches nothing", func(t *testing.T) {
+		f := newFakeKuma()
+		cfg := baseConfig()
+		cfg.DefaultTags = []string{"roma"}
+		cfg.GlobalStatusPageSlug = "home"
+		c := connectedClient(t, f, cfg, true)
+		_ = c.SyncState()
+		f.takeCalls()
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		drain(c)
+		if calls := f.takeCalls(); len(calls) != 0 {
+			t.Errorf("calls = %v, want none", calls)
+		}
+	})
+
+	t.Run("new monitors are tagged and placed on status pages", func(t *testing.T) {
+		f := newFakeKuma()
+		cfg := baseConfig()
+		cfg.DefaultTags = []string{"roma"}
+		cfg.GlobalStatusPageSlug = "home"
+		c := connectedClient(t, f, cfg, false)
+		app := enabled("app", "Host(`app.example.com`)", "mesh.kuma.tags", "prod:#ff0000", "mesh.kuma.group", "Apps")
+		if err := c.Process([]core.Service{app}); err != nil {
+			t.Fatal(err)
+		}
+		drain(c)
+		id := c.tracked["https://app.example.comapp (app)"]
+		if got := len(f.monitorTags[id]); got != 2 {
+			t.Errorf("monitor has %d tags, want 2 (roma, prod)", got)
+		}
+		if got, want := f.layout("home"), []string{"Apps: " + itoa(id)}; !reflect.DeepEqual(got, want) {
+			t.Errorf("layout = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("status_page_binding maps the router host to the page", func(t *testing.T) {
+		f := newFakeKuma()
+		c := connectedClient(t, f, baseConfig(), false)
+		bound := svc("status", map[string]string{
+			"traefik.http.routers.s.rule":     "Host(`status.example.com`)",
+			"mesh.kuma.status_page_binding":   "public",
+			"mesh.routers.none.kuma.anything": "x",
+		})
+		hostless := core.Service{Name: "nohost", Labels: map[string]string{"mesh.kuma.status_page_binding": "public"}}
+		if err := c.Process([]core.Service{bound, hostless}); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := f.domains("public"), []string{"status.example.com"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("domains = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("a failed binding does not stop monitoring", func(t *testing.T) {
+		f := newFakeKuma()
+		f.fail["AddStatusPage"] = errInjected
+		c := connectedClient(t, f, baseConfig(), false)
+		bound := enabled("s", "Host(`s.example.com`)", "mesh.kuma.status_page_binding", "public")
+		if err := c.Process([]core.Service{bound}); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.monitorNames()) != 1 {
+			t.Errorf("monitors = %v", f.monitorNames())
+		}
+	})
+}
+
+func TestResetClient(t *testing.T) {
+	f := newFakeKuma()
+	c := connectedClient(t, f, baseConfig(), false)
+	c.synced = true
+	c.resetClient()
+	if c.client != nil || c.statusManager != nil || c.tagManager != nil || c.coordinator != nil || c.synced {
+		t.Errorf("resetClient left state behind: %+v", c)
+	}
+}
+
+// fakeKumaConstructor stands in for kumaClient.New without a server.
+func fakeKumaConstructor(context.Context, string, string, string, ...kumaClient.Option) (*kumaClient.Client, error) {
+	return &kumaClient.Client{}, nil
 }

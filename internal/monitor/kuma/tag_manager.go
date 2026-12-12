@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 
-	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/tag"
 )
 
@@ -17,14 +16,14 @@ type TagDef struct {
 }
 
 type TagManager struct {
-	client        *kumaClient.Client
+	client        kumaAPI
 	cfg           *Config
 	tagsCache     map[string]int64
 	attachedCache map[int64]map[int64]bool // monitorID -> tagID -> exists
 	mu            sync.RWMutex             // Protects both caches
 }
 
-func NewTagManager(client *kumaClient.Client, cfg *Config) *TagManager {
+func NewTagManager(client kumaAPI, cfg *Config) *TagManager {
 	return &TagManager{
 		client:        client,
 		cfg:           cfg,
@@ -83,9 +82,6 @@ func (m *TagManager) ensureTag(ctx context.Context, name, color string) (int64, 
 
 	id, err := m.client.CreateTag(ctx, newTag)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint") {
-			return 0, err
-		}
 		return 0, err
 	}
 
@@ -191,23 +187,27 @@ func (m *TagManager) buildTagDefs(labels map[string]string) []TagDef {
 	return tags
 }
 
-// getAutoColor assigns a consistent, repeatable color based on the tag's text
-func getAutoColor(tag string) string {
-	colors := []string{
-		"#ef4444", "#f97316", "#f59e0b", "#eab308", "#84cc16", "#22c55e",
-		"#10b981", "#14b8a6", "#06b6d4", "#0ea5e9", "#3b82f6", "#6366f1",
-		"#8b5cf6", "#a855f7", "#d946ef", "#ec4899", "#f43f5e",
-		"#dc2626", "#ea580c", "#d97706", "#ca8a04", "#65a30d", "#16a34a",
-		"#059669", "#0d9488", "#0891b2", "#0284c7", "#2563eb", "#4f46e5",
-		"#7c3aed", "#9333ea", "#c026d3", "#db2777", "#e11d48",
-	}
+// autoColors is the palette getAutoColor picks from.
+var autoColors = []string{
+	"#ef4444", "#f97316", "#f59e0b", "#eab308", "#84cc16", "#22c55e",
+	"#10b981", "#14b8a6", "#06b6d4", "#0ea5e9", "#3b82f6", "#6366f1",
+	"#8b5cf6", "#a855f7", "#d946ef", "#ec4899", "#f43f5e",
+	"#dc2626", "#ea580c", "#d97706", "#ca8a04", "#65a30d", "#16a34a",
+	"#059669", "#0d9488", "#0891b2", "#0284c7", "#2563eb", "#4f46e5",
+	"#7c3aed", "#9333ea", "#c026d3", "#db2777", "#e11d48",
+}
 
+// getAutoColor assigns a consistent, repeatable color based on the tag's text (djb2 hash).
+func getAutoColor(tag string) string {
 	hash := 5381
 	for _, char := range tag {
 		hash = ((hash << 5) + hash) + int(char)
 	}
-	if hash < 0 {
-		hash = -hash
+	// The hash overflows for long tags. Taking the absolute value after the modulo gives the
+	// same index as abs-then-mod, without -MinInt overflowing into a negative index.
+	idx := hash % len(autoColors)
+	if idx < 0 {
+		idx = -idx
 	}
-	return colors[hash%len(colors)]
+	return autoColors[idx]
 }

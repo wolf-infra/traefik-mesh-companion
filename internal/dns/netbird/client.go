@@ -3,11 +3,12 @@ package netbird
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
@@ -50,29 +51,9 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
 func (c *Client) Name() string { return "NetBird" }
 
 func (c *Client) Init() error {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/dns/zones", c.nbCfg.APIURL), nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Add("Authorization", "Token "+c.nbCfg.Token)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to connect to NetBird API: %w", err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			slog.Debug("failed to close response body", "error", closeErr)
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("netbird API returned status %d", resp.StatusCode)
-	}
-
 	var zones []Zone
-	if err := json.NewDecoder(resp.Body).Decode(&zones); err != nil {
-		return fmt.Errorf("failed to decode zones JSON: %w", err)
+	if err := c.call(http.MethodGet, "/dns/zones", nil, &zones); err != nil {
+		return fmt.Errorf("listing NetBird zones: %w", err)
 	}
 
 	for _, z := range zones {
@@ -105,81 +86,57 @@ func (c *Client) Process(services []core.Service) error {
 }
 
 func (c *Client) Sync(activeHosts map[string]bool, ignoredHosts map[string]bool, targetIP string, cleanup bool) error {
-	activeByZone := make(map[string]map[string]bool)
-	ignoredByZone := make(map[string]map[string]bool)
-	zonesToSync := make(map[string]bool)
+	activeByZone, unmatched := provider.GroupByZone(activeHosts, c.zoneMap)
+	ignoredByZone, unmatchedIgnored := provider.GroupByZone(ignoredHosts, c.zoneMap)
+	for _, host := range append(unmatched, unmatchedIgnored...) {
+		slog.Warn("Skipping host: no matching NetBird zone found", "host", host)
+	}
 
+	zonesToSync := make(map[string]bool)
+	for zoneID := range activeByZone {
+		zonesToSync[zoneID] = true
+	}
+	for zoneID := range ignoredByZone {
+		zonesToSync[zoneID] = true
+	}
 	if cleanup {
 		for _, zoneID := range c.zoneMap {
 			zonesToSync[zoneID] = true
 		}
 	}
 
-	bucketHosts := func(hosts map[string]bool, targetBucket map[string]map[string]bool) {
-		for host := range hosts {
-			matched := false
-			for zoneName, zoneID := range c.zoneMap {
-				if host == zoneName || strings.HasSuffix(host, "."+zoneName) {
-					if targetBucket[zoneID] == nil {
-						targetBucket[zoneID] = make(map[string]bool)
-					}
-					targetBucket[zoneID][host] = true
-					zonesToSync[zoneID] = true
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				slog.Warn("Skipping host: no matching NetBird zone found", "host", host)
-			}
-		}
-	}
-
-	bucketHosts(activeHosts, activeByZone)
-	bucketHosts(ignoredHosts, ignoredByZone)
-
+	var errs []error
 	for zoneID := range zonesToSync {
 		if err := c.syncZone(zoneID, activeByZone[zoneID], ignoredByZone[zoneID], targetIP, cleanup); err != nil {
 			slog.Error("Failed to sync NetBird zone", "zone_id", zoneID, "error", err)
+			errs = append(errs, err)
 		}
 	}
 
-	return nil
+	// Returning the error keeps Process from caching this state, so the next run retries.
+	return errors.Join(errs...)
 }
 
 func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, targetIP string, cleanup bool) error {
-	url := fmt.Sprintf("%s/dns/zones/%s/records", c.nbCfg.APIURL, zoneID)
-	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	req.Header.Add("Authorization", "Token "+c.nbCfg.Token)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			slog.Debug("failed to close response body", "error", closeErr)
-		}
-	}()
-
 	var currentRecords []Record
-	if err := json.NewDecoder(resp.Body).Decode(&currentRecords); err != nil {
+	if err := c.call(http.MethodGet, "/dns/zones/"+zoneID+"/records", nil, &currentRecords); err != nil {
 		return err
 	}
 
+	var errs []error
 	for host := range activeHosts {
 		exists := false
 		for _, rec := range currentRecords {
-			if rec.Name == host {
+			if rec.Name == host && provider.IsAddressRecord(rec.Type) {
 				exists = true
-				if rec.Content != targetIP {
-					c.upsertRecord(http.MethodPut, rec.ID, host, targetIP, zoneID)
+				if rec.Content != targetIP || rec.Type != "A" {
+					errs = append(errs, c.upsertRecord(http.MethodPut, rec.ID, host, targetIP, zoneID))
 				}
 				break
 			}
 		}
 		if !exists {
-			c.upsertRecord(http.MethodPost, "", host, targetIP, zoneID)
+			errs = append(errs, c.upsertRecord(http.MethodPost, "", host, targetIP, zoneID))
 		}
 	}
 
@@ -187,74 +144,62 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 		for _, rec := range currentRecords {
 			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] {
 				if rec.Content == targetIP && rec.Type == "A" {
-					c.deleteRecord(rec.ID, rec.Name, zoneID)
+					errs = append(errs, c.deleteRecord(rec.ID, rec.Name, zoneID))
 				}
 			}
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // --- Helpers ---
 
-func (c *Client) upsertRecord(method, recordID, host, ip, zoneID string) {
-	action := "create NetBird record"
+func (c *Client) upsertRecord(method, recordID, host, ip, zoneID string) error {
+	action, path := "create NetBird record", "/dns/zones/"+zoneID+"/records"
 	if method == http.MethodPut {
-		action = "update NetBird record"
+		action, path = "update NetBird record", path+"/"+recordID
 	}
-
-	_ = c.exec.Run(action, func() error {
-		rec := Record{Name: host, Type: "A", Content: ip, TTL: 300}
-		body, _ := json.Marshal(rec)
-
-		url := fmt.Sprintf("%s/dns/zones/%s/records", c.nbCfg.APIURL, zoneID)
-		if method == http.MethodPut {
-			url = fmt.Sprintf("%s/%s", url, recordID)
-		}
-
-		req, _ := http.NewRequest(method, url, bytes.NewBuffer(body))
-		req.Header.Add("Authorization", "Token "+c.nbCfg.Token)
-		req.Header.Add("Content-Type", "application/json")
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if closeErr := resp.Body.Close(); closeErr != nil {
-				slog.Debug("failed to close response body", "error", closeErr)
-			}
-		}()
-
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("API returned status %d", resp.StatusCode)
-		}
-
-		return nil
+	return c.exec.Run(action, func() error {
+		return c.call(method, path, &Record{Name: host, Type: "A", Content: ip, TTL: 300}, nil)
 	}, "host", host, "target", ip)
 }
 
-func (c *Client) deleteRecord(recordID, host, zoneID string) {
-	_ = c.exec.Run("delete NetBird record", func() error {
-		url := fmt.Sprintf("%s/dns/zones/%s/records/%s", c.nbCfg.APIURL, zoneID, recordID)
-		req, _ := http.NewRequest(http.MethodDelete, url, nil)
-		req.Header.Add("Authorization", "Token "+c.nbCfg.Token)
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if closeErr := resp.Body.Close(); closeErr != nil {
-				slog.Debug("failed to close response body", "error", closeErr)
-			}
-		}()
-
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("API returned status %d", resp.StatusCode)
-		}
-
-		return nil
+func (c *Client) deleteRecord(recordID, host, zoneID string) error {
+	return c.exec.Run("delete NetBird record", func() error {
+		return c.call(http.MethodDelete, "/dns/zones/"+zoneID+"/records/"+recordID, nil, nil)
 	}, "host", host)
+}
+
+// call sends an authenticated request to the NetBird API. A non-nil body is sent as JSON; a
+// non-nil out receives the decoded response. Any status other than 200 is an error.
+func (c *Client) call(method, path string, body *Record, out any) error {
+	var reader io.Reader
+	if body != nil {
+		payload, _ := json.Marshal(body) // a Record always marshals
+		reader = bytes.NewReader(payload)
+	}
+
+	req, err := http.NewRequest(method, c.nbCfg.APIURL+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Token "+c.nbCfg.Token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s %s returned status %d", method, path, resp.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }
