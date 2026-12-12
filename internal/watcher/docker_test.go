@@ -103,3 +103,43 @@ func TestNewDocker(t *testing.T) {
 		t.Error("expected error for invalid DOCKER_HOST")
 	}
 }
+
+func TestDocker_ListTraefikEnableParsing(t *testing.T) {
+	tests := map[string]bool{"true": true, "True": true, "TRUE": true, "1": true, "t": true,
+		"false": false, "0": false, "": false, "yes": false, "enabled": false}
+	for value, want := range tests {
+		d := &Docker{cli: &MockDockerClient{Containers: []container.Summary{
+			{Names: []string{"/app"}, Labels: map[string]string{"traefik.enable": value}},
+		}}}
+		services, err := d.List(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(services) == 1; got != want {
+			t.Errorf("traefik.enable=%q: discovered=%v, want %v", value, got, want)
+		}
+	}
+}
+
+func TestDocker_ListNames(t *testing.T) {
+	d := &Docker{cli: &MockDockerClient{Containers: []container.Summary{
+		{Names: []string{"/first", "/alias"}, Labels: map[string]string{"traefik.enable": "true"}},
+		{Names: []string{"no-slash"}, Labels: map[string]string{"traefik.enable": "true"}},
+		{Names: []string{}, Labels: map[string]string{"traefik.enable": "true"}},
+	}}}
+	services, _ := d.List(context.Background())
+	var names []string
+	for _, s := range services {
+		names = append(names, s.Name)
+	}
+	if want := []string{"first", "no-slash", "unknown"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("names = %v, want %v", names, want)
+	}
+}
+
+func TestDocker_ListEmpty(t *testing.T) {
+	services, err := (&Docker{cli: &MockDockerClient{}}).List(context.Background())
+	if err != nil || len(services) != 0 {
+		t.Errorf("List() = %v, %v; want no services and no error", services, err)
+	}
+}

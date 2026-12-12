@@ -7,15 +7,17 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync/atomic" // <-- Added this
+	"sync/atomic"
 	"time"
 )
 
 const (
 	Port = ":9999"
 	Path = "/health"
-	URL  = "http://127.0.0.1" + Port + Path
 )
+
+// CheckURL is the URL Check probes for a server listening on addr (such as Port).
+func CheckURL(addr string) string { return "http://127.0.0.1" + addr + Path }
 
 type Server struct {
 	httpServer *http.Server
@@ -24,7 +26,8 @@ type Server struct {
 	isHealthy  *atomic.Bool
 }
 
-func NewServer(logger *slog.Logger, version string, isHealthy *atomic.Bool) *Server {
+// NewServer returns a health server for addr (such as Port) reporting isHealthy.
+func NewServer(addr string, logger *slog.Logger, version string, isHealthy *atomic.Bool) *Server {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc(Path, func(w http.ResponseWriter, r *http.Request) {
@@ -54,8 +57,9 @@ func NewServer(logger *slog.Logger, version string, isHealthy *atomic.Bool) *Ser
 
 	return &Server{
 		httpServer: &http.Server{
-			Addr:    Port,
-			Handler: mux,
+			Addr:              addr,
+			Handler:           mux,
+			ReadHeaderTimeout: 5 * time.Second,
 		},
 		logger:    logger,
 		version:   version,
@@ -65,7 +69,7 @@ func NewServer(logger *slog.Logger, version string, isHealthy *atomic.Bool) *Ser
 
 // Start boots the server. It blocks until stopped.
 func (s *Server) Start() error {
-	s.logger.Debug("Starting background health server", "port", Port, "version", s.version)
+	s.logger.Debug("Starting background health server", "addr", s.httpServer.Addr, "version", s.version)
 	if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -78,13 +82,13 @@ func (s *Server) Stop(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-// Check performs the actual HTTP GET used by the Docker healthcheck flag.
-// It returns an error if the ping fails or times out.
-func Check() error {
+// Check performs the HTTP GET used by the -health flag (Docker healthcheck, readiness probe).
+// It returns an error if the ping fails, times out or the server reports unhealthy.
+func Check(url string) error {
 	// A strict 2-second timeout prevents the healthcheck from hanging
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
-	resp, err := client.Get(URL)
+	resp, err := client.Get(url)
 	if err != nil {
 		return fmt.Errorf("healthcheck failed to connect: %w", err)
 	}
