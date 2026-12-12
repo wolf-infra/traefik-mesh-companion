@@ -18,7 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudflare/cloudflare-go"
+	"github.com/cloudflare/cloudflare-go/v6"
+	"github.com/cloudflare/cloudflare-go/v6/dns"
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/contracttest"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -62,26 +63,29 @@ func TestContractCloudflareLive(t *testing.T) {
 		t.Fatalf("token does not see zone %s (sees %v)", zone, c.zoneMap)
 	}
 	ctx := context.Background()
-	rc := cloudflare.ZoneIdentifier(zoneID)
-	records := func() map[string]string {
-		recs, _, err := c.api.ListDNSRecords(ctx, rc, cloudflare.ListDNSRecordsParams{})
-		if err != nil {
-			t.Fatalf("ListDNSRecords: %v", err)
-		}
-		out := map[string]string{}
-		for _, r := range recs {
-			if strings.HasPrefix(r.Name, "tmc-ci-") {
-				out[r.Name] = r.Type + " " + r.Content
+	ours := func() []dns.RecordResponse {
+		var out []dns.RecordResponse
+		iter := c.api.DNS.Records.ListAutoPaging(ctx, dns.RecordListParams{ZoneID: cloudflare.F(zoneID)})
+		for iter.Next() {
+			if r := iter.Current(); strings.HasPrefix(r.Name, "tmc-ci-") {
+				out = append(out, r)
 			}
+		}
+		if err := iter.Err(); err != nil {
+			t.Fatalf("listing records: %v", err)
+		}
+		return out
+	}
+	records := func() map[string]string {
+		out := map[string]string{}
+		for _, r := range ours() {
+			out[r.Name] = string(r.Type) + " " + r.Content
 		}
 		return out
 	}
 	purge := func() {
-		recs, _, _ := c.api.ListDNSRecords(ctx, rc, cloudflare.ListDNSRecordsParams{})
-		for _, r := range recs {
-			if strings.HasPrefix(r.Name, "tmc-ci-") {
-				_ = c.api.DeleteDNSRecord(ctx, rc, r.ID)
-			}
+		for _, r := range ours() {
+			_, _ = c.api.DNS.Records.Delete(ctx, r.ID, dns.RecordDeleteParams{ZoneID: cloudflare.F(zoneID)})
 		}
 	}
 	purge() // leftovers from a crashed run

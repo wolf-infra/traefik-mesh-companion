@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
@@ -84,7 +85,7 @@ func TestInit(t *testing.T) {
 		name  string
 		setup func(f *fakeCloudflare, c *Client, srv *httptest.Server)
 	}{
-		{"empty token is rejected by the SDK", func(_ *fakeCloudflare, c *Client, _ *httptest.Server) { c.cfCfg.Token = "" }},
+		{"empty token is rejected by the API", func(_ *fakeCloudflare, c *Client, _ *httptest.Server) { c.cfCfg.Token = "" }},
 		{"wrong token is rejected by the API", func(_ *fakeCloudflare, c *Client, _ *httptest.Server) { c.cfCfg.Token = "wrong" }},
 		{"server error", func(f *fakeCloudflare, _ *Client, _ *httptest.Server) { f.fail["GET /zones"] = 500 }},
 		{"malformed JSON", func(f *fakeCloudflare, _ *Client, _ *httptest.Server) { f.badJSON["GET /zones"] = true }},
@@ -285,8 +286,10 @@ func TestSync(t *testing.T) {
 			if got := f.writeCalls(); !reflect.DeepEqual(got, tc.wantWrites) {
 				t.Errorf("writes = %v, want %v", got, tc.wantWrites)
 			}
-			if got := f.readCalls(); !reflect.DeepEqual(got, tc.wantReads) {
-				t.Errorf("reads = %v, want %v", got, tc.wantReads)
+			// Which zones were read; the SDK's extra request for the closing empty page is
+			// pinned separately in TestSyncReadsEveryPageOfRecords.
+			if got := slices.Compact(f.readCalls()); !reflect.DeepEqual(got, tc.wantReads) {
+				t.Errorf("zones read = %v, want %v", got, tc.wantReads)
 			}
 		})
 	}
@@ -300,7 +303,8 @@ func TestSyncReadsEveryPageOfRecords(t *testing.T) {
 	c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
 	f.resetCalls()
 
-	// h149 sits on the second page: it must be found, not created again.
+	// TMC asks for big pages: all 150 records come in one page, then the SDK stops at the
+	// first empty page. h149 must be found, not created again.
 	if err := c.Sync(hosts("h149.example.com"), nil, tunnel, false); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +312,7 @@ func TestSyncReadsEveryPageOfRecords(t *testing.T) {
 		t.Errorf("writes = %v, want none", w)
 	}
 	if r := f.readCalls(); len(r) != 2 {
-		t.Errorf("reads = %v, want 2 pages", r)
+		t.Errorf("reads = %v, want one full page and the empty page that ends the listing", r)
 	}
 }
 
