@@ -37,3 +37,28 @@ func TestLookup(t *testing.T) {
 		})
 	}
 }
+
+func TestLookupEdgeCases(t *testing.T) {
+	tests := []struct {
+		name   string
+		labels map[string]string
+		router string
+		keys   []string
+		want   string
+	}{
+		{"nil labels", nil, "web", []string{"url"}, ""},
+		{"no keys", map[string]string{"mesh.url": "/x"}, "web", nil, ""},
+		{"an empty value still wins over a lower scope", map[string]string{"mesh.routers.web.url": "", "mesh.url": "/x"}, "web", []string{"url"}, ""},
+		{"another router's label is ignored", map[string]string{"mesh.routers.api.url": "/api"}, "web", []string{"url"}, ""},
+		{"router scope beats an earlier key at service scope", map[string]string{"mesh.kuma.url": "/svc", "mesh.routers.web.url": "/router"}, "web", []string{"kuma.url", "url"}, "/router"},
+		{"router names with dots", map[string]string{"mesh.routers.ns-app.v2.url": "/v2"}, "ns-app.v2", []string{"url"}, "/v2"},
+		{"keys are case-sensitive", map[string]string{"mesh.URL": "/x"}, "", []string{"url"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := (Service{Labels: tt.labels}).Lookup(tt.router, tt.keys...); got != tt.want {
+				t.Errorf("Lookup() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

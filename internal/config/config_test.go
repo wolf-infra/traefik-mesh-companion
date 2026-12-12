@@ -140,3 +140,97 @@ func TestLoad_KubernetesDefaults(t *testing.T) {
 		t.Errorf("Explicit filter must override Kubernetes defaults, got %s=%s", cfg.External.FilterLabel, cfg.External.FilterValue)
 	}
 }
+
+func TestParseDuration(t *testing.T) {
+	fallback := time.Minute
+	tests := []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"30s", 30 * time.Second},
+		{"5m", 5 * time.Minute},
+		{"1h30m", 90 * time.Minute},
+		{"1ns", time.Nanosecond},
+		{"", fallback},
+		{"garbage", fallback},
+		{"30", fallback}, // no unit
+		{"0", fallback},  // a zero ticker panics
+		{"0s", fallback},
+		{"-1m", fallback}, // a negative ticker panics
+	}
+	for _, tc := range tests {
+		if got := parseDuration(tc.raw, fallback); got != tc.want {
+			t.Errorf("parseDuration(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestGetEnvOrDefault(t *testing.T) {
+	t.Setenv("TEST_SET", "value")
+	t.Setenv("TEST_EMPTY", "")
+	tests := map[string]string{"TEST_SET": "value", "TEST_EMPTY": "fb", "TEST_UNSET_XYZ_123": "fb"}
+	for key, want := range tests {
+		if got := getEnvOrDefault(key, "fb"); got != want {
+			t.Errorf("getEnvOrDefault(%s) = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestLoad_Pipelines(t *testing.T) {
+	tests := []struct {
+		name  string
+		env   map[string]string
+		check func(t *testing.T, c *Config)
+	}{
+		{"providers are lowercased", map[string]string{"INTERNAL_PROVIDER": "NetBird", "EXTERNAL_PROVIDER": "CloudFlare", "MONITOR_PROVIDER": "KUMA"}, func(t *testing.T, c *Config) {
+			if c.Internal.Provider != "netbird" || c.External.Provider != "cloudflare" || c.MonitorProvider != "kuma" {
+				t.Errorf("providers = %q %q %q", c.Internal.Provider, c.External.Provider, c.MonitorProvider)
+			}
+		}},
+		{"none disables a pipeline", map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "NONE"}, func(t *testing.T, c *Config) {
+			if c.Internal.Enabled || c.External.Enabled {
+				t.Errorf("enabled = %v %v, want both false", c.Internal.Enabled, c.External.Enabled)
+			}
+		}},
+		{"cleanup flags are case-insensitive and default off", map[string]string{"INTERNAL_CLEANUP": "TRUE", "EXTERNAL_CLEANUP": "yes"}, func(t *testing.T, c *Config) {
+			if !c.Internal.Cleanup || c.External.Cleanup {
+				t.Errorf("cleanup = %v %v, want true false", c.Internal.Cleanup, c.External.Cleanup)
+			}
+		}},
+		{"internal filter label and value", map[string]string{"INTERNAL_FILTER_LABEL": "mesh.scope", "INTERNAL_FILTER": "lan"}, func(t *testing.T, c *Config) {
+			if c.Internal.FilterLabel != "mesh.scope" || c.Internal.FilterValue != "lan" {
+				t.Errorf("internal filter = %s=%s", c.Internal.FilterLabel, c.Internal.FilterValue)
+			}
+		}},
+		{"dry run only for true", map[string]string{"DRY_RUN": "1"}, func(t *testing.T, c *Config) {
+			if c.DryRun {
+				t.Error("DRY_RUN=1 must not enable dry run")
+			}
+		}},
+		{"watcher is lowercased but not validated here", map[string]string{"WATCHER": "Podman"}, func(t *testing.T, c *Config) {
+			if c.Watcher != "podman" {
+				t.Errorf("watcher = %q", c.Watcher)
+			}
+		}},
+		{"kubernetes keeps an explicit external label with the default value", map[string]string{"WATCHER": "kubernetes", "EXTERNAL_FILTER_LABEL": "mesh.public"}, func(t *testing.T, c *Config) {
+			if c.External.FilterLabel != "mesh.public" || c.External.FilterValue != "true" {
+				t.Errorf("external filter = %s=%s", c.External.FilterLabel, c.External.FilterValue)
+			}
+		}},
+		{"log level is passed through", map[string]string{"LOG_LEVEL": "DEBUG"}, func(t *testing.T, c *Config) {
+			if c.LogLevel != "DEBUG" {
+				t.Errorf("log level = %q", c.LogLevel)
+			}
+		}},
+	}
+	keys := []string{"LOG_LEVEL", "DRY_RUN", "WATCHER", "MONITOR_PROVIDER", "INTERNAL_PROVIDER", "INTERNAL_FILTER_LABEL",
+		"INTERNAL_FILTER", "INTERNAL_CLEANUP", "EXTERNAL_PROVIDER", "EXTERNAL_FILTER_LABEL", "EXTERNAL_FILTER", "EXTERNAL_CLEANUP"}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range keys {
+				t.Setenv(k, tc.env[k])
+			}
+			tc.check(t, Load())
+		})
+	}
+}
