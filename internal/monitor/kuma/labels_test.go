@@ -64,6 +64,9 @@ func TestIsEnabled(t *testing.T) {
 		{"Case Insensitive True", map[string]string{"mesh.kuma.enable": "TRUE"}, false, true},
 		{"No Labels, AutoEnable True", map[string]string{}, true, true},
 		{"No Labels, AutoEnable False", map[string]string{}, false, false},
+		{"Enable beats managed", map[string]string{"mesh.kuma.enable": "true", "mesh.managed": "false"}, false, true},
+		{"Router-level disable beats service enable", map[string]string{"mesh.kuma.enable": "true", "mesh.routers.frontend.kuma.enable": "false"}, true, false},
+		{"Unrecognised value disables", map[string]string{"mesh.kuma.enable": "yes"}, true, false},
 	}
 
 	for _, tt := range tests {
