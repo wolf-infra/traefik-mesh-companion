@@ -3,11 +3,14 @@ package gatus
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	neturl "net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,8 +24,13 @@ type Client struct {
 	cfg     *Config
 	exec    *core.Executor
 	http    *http.Client
-	tracked map[string]bool
+	tracked map[endpointKey]GatusEndpoint
 }
+
+// endpointKey identifies an endpoint in the bridge (names and groups may contain "/").
+type endpointKey struct{ group, name string }
+
+func keyOf(ep GatusEndpoint) endpointKey { return endpointKey{ep.Group, ep.Name} }
 
 func New(exec *core.Executor) *Client {
 	cfg := LoadConfig()
@@ -35,12 +43,13 @@ func New(exec *core.Executor) *Client {
 		cfg:     cfg,
 		exec:    exec,
 		http:    &http.Client{Timeout: 10 * time.Second},
-		tracked: make(map[string]bool),
+		tracked: make(map[endpointKey]GatusEndpoint),
 	}
 }
 
 func (c *Client) Name() string { return "Gatus Bridge" }
 
+// SyncState loads the endpoints the bridge already manages, so Process can update or remove them.
 func (c *Client) SyncState() error {
 	if c.cfg == nil {
 		return nil
@@ -48,33 +57,12 @@ func (c *Client) SyncState() error {
 
 	slog.Info("Syncing existing state from Gatus Bridge...")
 
-	req, _ := http.NewRequest(http.MethodGet, c.cfg.BridgeURL+"/api/v1/endpoints", nil)
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey) // <-- Auth Fixed!
-	}
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("connection failed: %w", err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			slog.Debug("failed to close response body", "error", closeErr)
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("api returned status %d", resp.StatusCode)
-	}
-
 	var endpoints []GatusEndpoint
-	if err := json.NewDecoder(resp.Body).Decode(&endpoints); err != nil {
-		return fmt.Errorf("failed to decode response: %w", err)
+	if err := c.call(http.MethodGet, "/api/v1/endpoints", nil, &endpoints, http.StatusOK); err != nil {
+		return err
 	}
-
 	for _, ep := range endpoints {
-		cacheKey := ep.Group + "/" + ep.Name
-		c.tracked[cacheKey] = true
+		c.tracked[keyOf(ep)] = ep
 	}
 
 	slog.Info("Gatus state synchronized", "endpoints", len(endpoints))
@@ -86,58 +74,88 @@ func (c *Client) Process(services []core.Service) error {
 		return nil
 	}
 
-	// Track what we see in THIS sync cycle to detect orphans
-	activeKeys := make(map[string]bool)
+	var errs []error
+	active := make(map[endpointKey]bool)
 
 	for _, svc := range services {
-		gatusEnabled := c.cfg.AutoEnable
-		if val, exists := svc.Labels["mesh.gatus.enable"]; exists {
-			gatusEnabled = strings.ToLower(val) == "true"
-		}
+		for _, router := range monitor.Routers(svc) {
+			if !c.enabled(svc, router) {
+				continue
+			}
+			payload := c.buildPayload(svc, router)
+			if payload.URL == "" {
+				continue
+			}
 
-		if !gatusEnabled {
+			key := keyOf(payload)
+			if active[key] {
+				slog.Warn("Duplicate Gatus endpoint, keeping the first", "name", payload.Name, "group", payload.Group, "service", svc.Name)
+				continue
+			}
+			active[key] = true
+
+			existing, tracked := c.tracked[key]
+			if tracked && sameEndpoint(existing, payload) {
+				continue
+			}
+			// The bridge never overwrites an endpoint, so a changed one is deleted and re-added.
+			if tracked {
+				if err := c.DeleteEndpoint(payload.Name, payload.Group); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				delete(c.tracked, key)
+			}
+			if err := c.AddEndpoint(payload); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			c.tracked[key] = payload
+		}
+	}
+
+	// Endpoints that are no longer discovered are removed.
+	for key := range c.tracked {
+		if active[key] {
 			continue
 		}
-
-		routers := monitor.Routers(svc)
-		for _, router := range routers {
-			payload := c.buildPayload(svc, router)
-
-			if payload.URL == "" || payload.URL == "https://" {
-				continue
-			}
-
-			cacheKey := payload.Group + "/" + payload.Name
-			activeKeys[cacheKey] = true
-
-			if c.tracked[cacheKey] {
-				continue
-			}
-
-			if err := c.AddEndpoint(payload); err == nil {
-				c.tracked[cacheKey] = true
-			}
+		if err := c.DeleteEndpoint(key.name, key.group); err != nil {
+			errs = append(errs, err)
+			continue
 		}
+		delete(c.tracked, key)
 	}
 
-	// --- ORPHAN CLEANUP LOGIC ---
-	for trackedKey := range c.tracked {
-		if !activeKeys[trackedKey] {
-			parts := strings.SplitN(trackedKey, "/", 2)
-			if len(parts) == 2 {
-				group, name := parts[0], parts[1]
-				if err := c.DeleteEndpoint(name, group); err == nil {
-					delete(c.tracked, trackedKey) // Remove from cache so we don't try again
-				}
-			}
-		}
-	}
+	return errors.Join(errs...)
+}
 
-	return nil
+// enabled applies mesh.gatus.enable (router, then service scope), else GATUS_AUTO_ENABLE.
+func (c *Client) enabled(svc core.Service, router core.Router) bool {
+	if val := lookup(svc, router, "enable"); val != "" {
+		return strings.ToLower(val) == "true"
+	}
+	return c.cfg.AutoEnable
+}
+
+// lookup reads a gatus label with the usual hierarchy: mesh.routers.<r>.gatus.<key>, then
+// traefik.http.routers.<r>.mesh.gatus.<key>, then mesh.gatus.<key>.
+func lookup(svc core.Service, router core.Router, key string) string {
+	r := router.Name
+	if r == "default" {
+		r = ""
+	}
+	return svc.Lookup(r, "gatus."+key)
+}
+
+// sameEndpoint compares the fields the bridge stores and returns. Body, Client and UI are not
+// persisted by gatus-api-bridge, so comparing them would recreate the endpoint on every run.
+func sameEndpoint(a, b GatusEndpoint) bool {
+	return a.Name == b.Name && a.Group == b.Group && a.URL == b.URL && a.Method == b.Method &&
+		a.Interval == b.Interval && slices.Equal(a.Conditions, b.Conditions) && maps.Equal(a.Headers, b.Headers)
 }
 
 func (c *Client) buildPayload(svc core.Service, router core.Router) GatusEndpoint {
-	labels := svc.Labels
+	label := func(key string) string { return lookup(svc, router, key) }
 
 	payload := GatusEndpoint{
 		Name:     fmt.Sprintf("%s-%s", svc.Name, router.Name),
@@ -150,70 +168,54 @@ func (c *Client) buildPayload(svc core.Service, router core.Router) GatusEndpoin
 		},
 	}
 
-	basePath := ""
-	if len(router.Paths) > 0 {
-		basePath = router.Paths[0]
-	}
+	payload.URL = monitor.URL(svc, router, label("url"))
 
-	if len(router.Hosts) > 0 {
-		payload.URL = "https://" + router.Hosts[0] + basePath
-	} else if len(svc.Hosts) > 0 {
-		payload.URL = "https://" + svc.Hosts[0]
-	}
-
-	if val := labels["mesh.gatus.name"]; val != "" {
+	if val := label("name"); val != "" {
 		payload.Name = val
 	}
-	if val := labels["mesh.gatus.group"]; val != "" {
+	if val := label("group"); val != "" {
 		payload.Group = val
 	}
-	if val := labels["mesh.gatus.url"]; val != "" {
-		// Relative url is appended to the host, absolute url replaces it
-		if strings.HasPrefix(val, "/") {
-			payload.URL = strings.TrimRight(payload.URL, "/") + val
-		} else {
-			payload.URL = val
-		}
-	}
-	if val := labels["mesh.gatus.method"]; val != "" {
+	if val := label("method"); val != "" {
 		payload.Method = strings.ToUpper(val)
 	}
-	if val := labels["mesh.gatus.interval"]; val != "" {
+	if val := label("interval"); val != "" {
 		payload.Interval = val
 	}
-	if val := labels["mesh.gatus.body"]; val != "" {
+	if val := label("body"); val != "" {
 		payload.Body = val
 	}
 
-	if val := labels["mesh.gatus.conditions"]; val != "" {
-		parts := strings.Split(val, ",")
-		for i := range parts {
-			parts[i] = strings.TrimSpace(parts[i])
-		}
-		payload.Conditions = parts
-	}
-
-	if val := labels["mesh.gatus.insecure"]; val != "" {
-		if strings.ToLower(val) == "true" {
-			payload.Client = &GatusClient{Insecure: true}
-		}
-	}
-
-	if val := labels["mesh.gatus.ui.description"]; val != "" {
-		if payload.UI == nil {
-			payload.UI = &GatusUI{}
-		}
-		payload.UI.Description = val
-	}
-
-	if val := labels["mesh.gatus.headers"]; val != "" {
-		payload.Headers = make(map[string]string)
-		pairs := strings.Split(val, ",")
-		for _, pair := range pairs {
-			parts := strings.SplitN(pair, ":", 2)
-			if len(parts) == 2 {
-				payload.Headers[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+	if val := label("conditions"); val != "" {
+		var conditions []string
+		for _, c := range strings.Split(val, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				conditions = append(conditions, c)
 			}
+		}
+		if len(conditions) > 0 {
+			payload.Conditions = conditions
+		}
+	}
+
+	if strings.ToLower(label("insecure")) == "true" {
+		payload.Client = &GatusClient{Insecure: true}
+	}
+
+	if val := label("ui.description"); val != "" {
+		payload.UI = &GatusUI{Description: val}
+	}
+
+	if val := label("headers"); val != "" {
+		for _, pair := range strings.Split(val, ",") {
+			name, value, ok := strings.Cut(pair, ":")
+			if name = strings.TrimSpace(name); !ok || name == "" {
+				continue
+			}
+			if payload.Headers == nil {
+				payload.Headers = make(map[string]string)
+			}
+			payload.Headers[name] = strings.TrimSpace(value)
 		}
 	}
 
@@ -222,60 +224,53 @@ func (c *Client) buildPayload(svc core.Service, router core.Router) GatusEndpoin
 
 func (c *Client) AddEndpoint(payload GatusEndpoint) error {
 	return c.exec.Run("create Gatus endpoint", func() error {
-		body, _ := json.Marshal(payload)
-
-		req, _ := http.NewRequest(http.MethodPost, c.cfg.BridgeURL+"/api/v1/endpoints", bytes.NewBuffer(body))
-		req.Header.Set("Content-Type", "application/json")
-		if c.cfg.APIKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey) // <-- Auth Fixed!
-		}
-
-		resp, err := c.http.Do(req)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if closeErr := resp.Body.Close(); closeErr != nil {
-				slog.Debug("failed to close response body", "error", closeErr)
-			}
-		}()
-
-		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
-			return nil
-		}
-
-		resBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("bridge returned %d: %s", resp.StatusCode, string(resBody))
+		return c.call(http.MethodPost, "/api/v1/endpoints", &payload, nil, http.StatusOK, http.StatusCreated)
 	}, "name", payload.Name, "group", payload.Group)
 }
 
-// --- NEW ORPHAN CLEANUP METHOD ---
+// DeleteEndpoint removes an endpoint. A 404 means the bridge already forgot it, which is fine.
 func (c *Client) DeleteEndpoint(name, group string) error {
 	return c.exec.Run("delete Gatus endpoint", func() error {
-		// Pass name and group as URL query parameters
-		url := fmt.Sprintf("%s/api/v1/endpoints?name=%s&group=%s", c.cfg.BridgeURL, neturl.QueryEscape(name), neturl.QueryEscape(group))
-
-		req, _ := http.NewRequest(http.MethodDelete, url, nil)
-		if c.cfg.APIKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-		}
-
-		resp, err := c.http.Do(req)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if closeErr := resp.Body.Close(); closeErr != nil {
-				slog.Debug("failed to close response body", "error", closeErr)
-			}
-		}()
-
-		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
-			// If it's 404 Not Found, Gatus already forgot about it, so we consider it a success
-			return nil
-		}
-
-		resBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("bridge returned %d: %s", resp.StatusCode, string(resBody))
+		query := neturl.Values{"name": {name}, "group": {group}}.Encode()
+		return c.call(http.MethodDelete, "/api/v1/endpoints?"+query, nil, nil, http.StatusOK, http.StatusNotFound)
 	}, "name", name, "group", group)
+}
+
+// call sends an authenticated request to the bridge. A non-nil body is sent as JSON, a non-nil
+// out receives the decoded response, and any status outside ok is an error.
+func (c *Client) call(method, path string, body *GatusEndpoint, out any, ok ...int) error {
+	var reader io.Reader
+	if body != nil {
+		payload, _ := json.Marshal(body) // a GatusEndpoint always marshals
+		reader = bytes.NewReader(payload)
+	}
+
+	req, err := http.NewRequest(method, c.cfg.BridgeURL+path, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("gatus bridge unreachable: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if !slices.Contains(ok, resp.StatusCode) {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("%s %s: bridge returned %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decoding bridge response: %w", err)
+	}
+	return nil
 }

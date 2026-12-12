@@ -2,12 +2,11 @@ package kuma
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 
-	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	meshmonitor "github.com/wolf-361/traefik-mesh-companion/internal/monitor"
@@ -18,13 +17,15 @@ var _ core.Processor = (*Client)(nil)
 type Client struct {
 	cfg           *Config
 	exec          *core.Executor
-	client        *kumaClient.Client
+	dial          func(ctx context.Context, url, username, password string) (kumaAPI, error)
+	client        kumaAPI
 	statusManager *StatusPageManager
 	tagManager    *TagManager
 	coordinator   *Coordinator
 
-	trackedURLs map[string]int64
-	tracked     map[string]int64
+	// tracked maps URL+name to a monitor ID, so a router resolving to an existing monitor
+	// (from Kuma or created earlier) reuses it instead of creating a duplicate.
+	tracked map[string]int64
 
 	mu         sync.Mutex
 	connecting bool
@@ -39,16 +40,18 @@ func New(exec *core.Executor) *Client {
 	}
 
 	c := &Client{
-		cfg:         cfg,
-		exec:        exec,
-		trackedURLs: make(map[string]int64),
-		tracked:     make(map[string]int64),
+		cfg:     cfg,
+		exec:    exec,
+		dial:    dialKuma,
+		tracked: make(map[string]int64),
 	}
 
 	_ = c.ensureConnected()
 	return c
 }
 
+// ensureConnected returns nil once connected. Otherwise it starts a background connection
+// attempt (if none is running) and returns an error, so callers skip this cycle.
 func (c *Client) ensureConnected() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -65,7 +68,7 @@ func (c *Client) ensureConnected() error {
 	slog.Debug("Connecting to Uptime Kuma Socket.io...", "url", c.cfg.URL)
 
 	go func() {
-		client, err := kumaClient.New(context.Background(), c.cfg.URL, c.cfg.Username, c.cfg.Password)
+		client, err := c.dial(context.Background(), c.cfg.URL, c.cfg.Username, c.cfg.Password)
 
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -118,9 +121,7 @@ func (c *Client) doSync() error {
 	for _, m := range monitors {
 		var httpMon monitor.HTTP
 		if err := m.As(&httpMon); err == nil && httpMon.URL != "" {
-			dedupeKey := httpMon.URL + httpMon.Name
-			c.trackedURLs[dedupeKey] = m.ID
-			c.tracked[dedupeKey] = m.ID
+			c.tracked[httpMon.URL+httpMon.Name] = m.ID
 
 			var existingTags []int64
 			for _, t := range httpMon.Tags {
@@ -148,7 +149,7 @@ func (c *Client) doSync() error {
 
 func (c *Client) Process(services []core.Service) error {
 	if err := c.ensureConnected(); err != nil {
-		return nil
+		return nil // still connecting: the next cycle picks it up
 	}
 
 	c.mu.Lock()
@@ -157,23 +158,18 @@ func (c *Client) Process(services []core.Service) error {
 
 	if needsSync {
 		if err := c.doSync(); err != nil {
-			slog.Error("Failed to perform lazy sync", "error", err)
-			return nil
+			return fmt.Errorf("lazy sync: %w", err)
 		}
 	}
 
-	cycleURLs := make(map[string]int64)
-
+	ctx := context.Background()
+	var errs []error
 	for _, svc := range services {
-		routers := meshmonitor.Routers(svc)
-
-		for _, router := range routers {
-			if bindingSlug := getMeshLabel(svc, router.Name, "status_page_binding"); bindingSlug != "" {
-				if len(router.Hosts) > 0 {
-					domain := router.Hosts[0]
-					if err := c.statusManager.BindDomain(context.Background(), bindingSlug, domain); err != nil {
-						slog.Warn("Failed to bind domain", "slug", bindingSlug, "domain", domain, "error", err)
-					}
+		for _, router := range meshmonitor.Routers(svc) {
+			if bindingSlug := getMeshLabel(svc, router.Name, "status_page_binding"); bindingSlug != "" && len(router.Hosts) > 0 {
+				domain := router.Hosts[0]
+				if err := c.statusManager.BindDomain(ctx, bindingSlug, domain); err != nil {
+					slog.Warn("Failed to bind domain", "slug", bindingSlug, "domain", domain, "error", err)
 				}
 			}
 
@@ -182,50 +178,32 @@ func (c *Client) Process(services []core.Service) error {
 			}
 
 			monitorURL := resolveMonitorURL(svc, router)
-			if monitorURL == "" || monitorURL == "https://" {
+			if monitorURL == "" {
 				continue
 			}
 
 			httpMonitor := buildHTTPMonitor(c.cfg, svc, router, monitorURL)
-			if httpMonitor.URL == "" || httpMonitor.URL == "https://" {
-				continue
-			}
-
-			var monitorID int64
-			var exists bool
-
 			dedupeKey := monitorURL + httpMonitor.Name
 
-			if strings.ToLower(getMeshLabel(svc, router.Name, "allow_duplicates")) == "true" {
-				monitorID, exists = c.tracked[dedupeKey]
-			} else {
-				monitorID, exists = c.trackedURLs[dedupeKey]
-				if !exists {
-					monitorID, exists = cycleURLs[dedupeKey]
-				}
-			}
-
+			monitorID, exists := c.tracked[dedupeKey]
 			if !exists {
 				err := c.exec.Run("create Uptime Kuma monitor", func() error {
-					createdMon, err := c.client.CreateMonitor(context.Background(), httpMonitor)
+					id, err := c.client.CreateMonitor(ctx, httpMonitor)
 					if err != nil {
 						return err
 					}
-					monitorID = createdMon
-					c.trackedURLs[dedupeKey] = monitorID
-					cycleURLs[dedupeKey] = monitorID
+					monitorID = id
+					c.tracked[dedupeKey] = id
 					return nil
 				}, "name", httpMonitor.Name)
-
 				if err != nil {
+					errs = append(errs, err)
 					continue
 				}
-			} else {
-				slog.Debug("Monitor already exists for URL, skipping creation", "url", monitorURL)
 			}
 
-			if monitorID != 0 {
-				c.tagManager.ProcessTags(context.Background(), monitorID, svc.Labels)
+			if monitorID != 0 { // 0 in dry run: nothing to tag or attach
+				c.tagManager.ProcessTags(ctx, monitorID, svc.Labels)
 				c.coordinator.RequestAttach(AttachPayload{
 					MonitorID:   monitorID,
 					MonitorName: httpMonitor.Name,
@@ -235,5 +213,5 @@ func (c *Client) Process(services []core.Service) error {
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

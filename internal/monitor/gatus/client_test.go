@@ -1,109 +1,489 @@
 package gatus
 
 import (
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
 )
 
-func TestClientInitializationWithoutConfig(t *testing.T) {
-	t.Setenv("GATUS_BRIDGE_URL", "")
-	client := New(nil)
+func svc(name string, labels map[string]string) core.Service {
+	return traefik.ServiceFromLabels(name, labels)
+}
 
-	if client != nil {
-		t.Errorf("Expected New() to return nil when config is missing")
+var (
+	web = svc("web", map[string]string{"traefik.http.routers.web.rule": "Host(`web.example.com`)"})
+	api = svc("api", map[string]string{
+		"traefik.http.routers.api.rule": "Host(`api.example.com`)",
+		"mesh.gatus.enable":             "true",
+	})
+)
+
+func TestNew(t *testing.T) {
+	t.Run("missing config returns nil", func(t *testing.T) {
+		t.Setenv("GATUS_BRIDGE_URL", "")
+		if c := New(nil); c != nil {
+			t.Errorf("New() = %+v, want nil", c)
+		}
+	})
+	t.Run("valid config builds a client", func(t *testing.T) {
+		t.Setenv("GATUS_BRIDGE_URL", "http://bridge:8080")
+		exec := core.NewExecutor(true)
+		c := New(exec)
+		if c == nil || c.exec != exec || c.http == nil || c.tracked == nil || c.cfg.BridgeURL != "http://bridge:8080" {
+			t.Errorf("client not wired: %+v", c)
+		}
+	})
+}
+
+func TestName(t *testing.T) {
+	if got := (&Client{}).Name(); got != "Gatus Bridge" {
+		t.Errorf("Name() = %q", got)
 	}
 }
 
-func TestBuildPayload_AdvancedOverrides(t *testing.T) {
-	c := &Client{} // Empty client to test the pure function
+func TestSyncState(t *testing.T) {
+	t.Run("without config it does nothing", func(t *testing.T) {
+		if err := (&Client{}).SyncState(); err != nil {
+			t.Errorf("SyncState() = %v", err)
+		}
+	})
 
-	svc := core.Service{
-		Name:  "core-database",
-		Hosts: []string{"db.local"},
-		Labels: map[string]string{
-			"mesh.gatus.name":           "Primary DB",
-			"mesh.gatus.group":          "Backend",
-			"mesh.gatus.url":            "/healthz", // Test relative path append!
-			"mesh.gatus.method":         "post",     // Should auto-uppercase
-			"mesh.gatus.interval":       "30s",
-			"mesh.gatus.body":           `{"query": "SELECT 1"}`,
-			"mesh.gatus.conditions":     "[STATUS] == 200, [RESPONSE_TIME] < 100",
-			"mesh.gatus.insecure":       "true",
-			"mesh.gatus.ui.description": "Database check",
-			"mesh.gatus.headers":        "Authorization: Bearer token, Content-Type: application/json",
+	t.Run("loads existing endpoints, including names with slashes", func(t *testing.T) {
+		a := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://web.example.com"}
+		b := GatusEndpoint{Name: "ns/app-ns-app", Group: "k8s/prod", URL: "https://app.example.com"}
+		f, srv := newFakeBridge(t, a, b)
+		c := newTestClient(srv, false, false)
+		if err := c.SyncState(); err != nil {
+			t.Fatal(err)
+		}
+		want := map[endpointKey]GatusEndpoint{keyOf(a): a, keyOf(b): b}
+		if !reflect.DeepEqual(c.tracked, want) {
+			t.Errorf("tracked = %+v, want %+v", c.tracked, want)
+		}
+		if f.authSeen[0] != "Bearer "+testKey {
+			t.Errorf("Authorization = %q", f.authSeen[0])
+		}
+	})
+
+	t.Run("no API key sends no Authorization header", func(t *testing.T) {
+		f, srv := newFakeBridge(t)
+		c := newTestClient(srv, false, false)
+		c.cfg.APIKey = ""
+		if err := c.SyncState(); err != nil {
+			t.Fatal(err)
+		}
+		if f.authSeen[0] != "" {
+			t.Errorf("Authorization = %q, want none", f.authSeen[0])
+		}
+	})
+
+	failures := []struct {
+		name  string
+		setup func(f *fakeBridge, c *Client, srv *httptest.Server)
+	}{
+		{"server error", func(f *fakeBridge, _ *Client, _ *httptest.Server) { f.fail["GET"] = 500 }},
+		{"unauthorized", func(f *fakeBridge, _ *Client, _ *httptest.Server) { f.fail["GET"] = 401 }},
+		{"malformed JSON", func(f *fakeBridge, _ *Client, _ *httptest.Server) { f.badJSON = true }},
+		{"unreachable", func(_ *fakeBridge, _ *Client, srv *httptest.Server) { srv.Close() }},
+		{"invalid URL", func(_ *fakeBridge, c *Client, _ *httptest.Server) { c.cfg.BridgeURL = "http://bad\x7f" }},
+	}
+	for _, tc := range failures {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeBridge(t, GatusEndpoint{Name: "x", Group: "g"})
+			c := newTestClient(srv, false, false)
+			tc.setup(f, c, srv)
+			if err := c.SyncState(); err == nil {
+				t.Error("SyncState() = nil, want error")
+			}
+			if len(c.tracked) != 0 {
+				t.Errorf("tracked = %v, want empty", c.tracked)
+			}
+		})
+	}
+}
+
+func TestProcessEnablement(t *testing.T) {
+	tests := []struct {
+		name       string
+		autoEnable bool
+		services   []core.Service
+		want       []string
+	}{
+		{"auto-enable off: only opted-in services", false, []core.Service{web, api}, []string{"Infrastructure/api-api -> https://api.example.com"}},
+		{"auto-enable on: every service", true, []core.Service{web, api}, []string{
+			"Infrastructure/api-api -> https://api.example.com",
+			"Infrastructure/web-web -> https://web.example.com",
+		}},
+		{"auto-enable on: opt-out is honoured", true, []core.Service{svc("off", map[string]string{
+			"traefik.http.routers.off.rule": "Host(`off.example.com`)",
+			"mesh.gatus.enable":             "FALSE",
+		})}, nil},
+		{"router-level opt-out beats the service label", false, []core.Service{svc("multi", map[string]string{
+			"traefik.http.routers.a.rule": "Host(`a.example.com`)",
+			"traefik.http.routers.b.rule": "Host(`b.example.com`)",
+			"mesh.gatus.enable":           "true",
+			"mesh.routers.b.gatus.enable": "false",
+		})}, []string{"Infrastructure/multi-a -> https://a.example.com"}},
+		{"services without a URL are skipped", true, []core.Service{{Name: "worker"}}, nil},
+		{"router-less service with hosts is monitored", true, []core.Service{{Name: "svc", Hosts: []string{"svc.example.com"}}}, []string{
+			"Infrastructure/svc-default -> https://svc.example.com",
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeBridge(t)
+			c := newTestClient(srv, tc.autoEnable, false)
+			if err := c.Process(tc.services); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.state(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("endpoints = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProcessLifecycle(t *testing.T) {
+	f, srv := newFakeBridge(t)
+	c := newTestClient(srv, true, false)
+	webMoved := svc("web", map[string]string{
+		"traefik.http.routers.web.rule": "Host(`web.example.com`)",
+		"mesh.gatus.url":                "/healthz",
+	})
+
+	steps := []struct {
+		name      string
+		services  []core.Service
+		wantCalls []string
+		wantState []string
+	}{
+		{"first run creates", []core.Service{web}, []string{"POST Infrastructure/web-web"}, []string{"Infrastructure/web-web -> https://web.example.com"}},
+		{"unchanged input makes no calls", []core.Service{web}, nil, []string{"Infrastructure/web-web -> https://web.example.com"}},
+		{"a changed label replaces the endpoint", []core.Service{webMoved}, []string{"DELETE Infrastructure/web-web", "POST Infrastructure/web-web"}, []string{"Infrastructure/web-web -> https://web.example.com/healthz"}},
+		{"unchanged again makes no calls", []core.Service{webMoved}, nil, []string{"Infrastructure/web-web -> https://web.example.com/healthz"}},
+		{"a removed service is deleted", nil, []string{"DELETE Infrastructure/web-web"}, nil},
+		{"nothing left, nothing to do", nil, nil, nil},
+	}
+	for _, s := range steps {
+		if err := c.Process(s.services); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if got := f.takeCalls(); !reflect.DeepEqual(got, s.wantCalls) {
+			t.Errorf("%s: calls = %v, want %v", s.name, got, s.wantCalls)
+		}
+		if got := f.state(); !reflect.DeepEqual(got, s.wantState) {
+			t.Errorf("%s: endpoints = %v, want %v", s.name, got, s.wantState)
+		}
+	}
+}
+
+func TestProcessAfterSyncState(t *testing.T) {
+	t.Run("an endpoint the bridge already has is left alone", func(t *testing.T) {
+		// Body, Client and UI are not stored by the bridge, so they must not count as a change.
+		insecure := svc("web", map[string]string{
+			"traefik.http.routers.web.rule": "Host(`web.example.com`)",
+			"mesh.gatus.insecure":           "true",
+			"mesh.gatus.body":               "ping",
+			"mesh.gatus.ui.description":     "Web",
+		})
+		stored := (&Client{}).buildPayload(insecure, insecure.Routers[0])
+		stored.Body, stored.Client, stored.UI = "", nil, nil
+		f, srv := newFakeBridge(t, stored)
+		c := newTestClient(srv, true, false)
+		if err := c.SyncState(); err != nil {
+			t.Fatal(err)
+		}
+		f.takeCalls()
+		if err := c.Process([]core.Service{insecure}); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.takeCalls(); len(got) != 0 {
+			t.Errorf("calls = %v, want none", got)
+		}
+	})
+
+	t.Run("an endpoint that is no longer discovered is removed", func(t *testing.T) {
+		orphan := GatusEndpoint{Name: "ns/old-ns-old", Group: "k8s/prod", URL: "https://old.example.com"}
+		f, srv := newFakeBridge(t, orphan)
+		c := newTestClient(srv, true, false)
+		_ = c.SyncState()
+		f.takeCalls()
+		if err := c.Process(nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := f.takeCalls(), []string{"DELETE k8s/prod/ns/old-ns-old"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("calls = %v, want %v", got, want)
+		}
+		if len(f.state()) != 0 {
+			t.Errorf("endpoints = %v, want none", f.state())
+		}
+	})
+}
+
+func TestProcessDuplicates(t *testing.T) {
+	f, srv := newFakeBridge(t)
+	c := newTestClient(srv, true, false)
+	// Both routers resolve to the same name: only the first is created, and nothing is deleted.
+	dup := svc("dup", map[string]string{
+		"traefik.http.routers.a.rule": "Host(`a.example.com`)",
+		"traefik.http.routers.b.rule": "Host(`b.example.com`)",
+		"mesh.gatus.name":             "Shared",
+	})
+	for range 2 {
+		if err := c.Process([]core.Service{dup}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := f.state(), []string{"Infrastructure/Shared -> https://a.example.com"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("endpoints = %v, want %v", got, want)
+	}
+	if got, want := f.takeCalls(), []string{"POST Infrastructure/Shared"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+}
+
+func TestProcessFailures(t *testing.T) {
+	t.Run("without config it does nothing", func(t *testing.T) {
+		if err := (&Client{}).Process([]core.Service{web}); err != nil {
+			t.Errorf("Process() = %v", err)
+		}
+	})
+
+	t.Run("a failed create is retried on the next run", func(t *testing.T) {
+		f, srv := newFakeBridge(t)
+		c := newTestClient(srv, true, false)
+		f.fail["POST"] = 500
+		if err := c.Process([]core.Service{web}); err == nil {
+			t.Fatal("Process() = nil, want error")
+		}
+		delete(f.fail, "POST")
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.state()) != 1 {
+			t.Errorf("endpoints = %v, want web", f.state())
+		}
+	})
+
+	t.Run("a failed delete is retried on the next run", func(t *testing.T) {
+		f, srv := newFakeBridge(t)
+		c := newTestClient(srv, true, false)
+		_ = c.Process([]core.Service{web})
+		f.fail["DELETE"] = 500
+		if err := c.Process(nil); err == nil {
+			t.Fatal("Process() = nil, want error")
+		}
+		delete(f.fail, "DELETE")
+		if err := c.Process(nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.state()) != 0 {
+			t.Errorf("endpoints = %v, want none", f.state())
+		}
+	})
+
+	t.Run("a changed endpoint whose delete fails is not re-added", func(t *testing.T) {
+		f, srv := newFakeBridge(t)
+		c := newTestClient(srv, true, false)
+		_ = c.Process([]core.Service{web})
+		f.takeCalls()
+		f.fail["DELETE"] = 500
+		moved := svc("web", map[string]string{"traefik.http.routers.web.rule": "Host(`web.example.com`)", "mesh.gatus.url": "/x"})
+		if err := c.Process([]core.Service{moved}); err == nil {
+			t.Fatal("Process() = nil, want error")
+		}
+		if got, want := f.takeCalls(), []string{"DELETE (failed)"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("calls = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("deleting an endpoint the bridge already forgot is fine", func(t *testing.T) {
+		f, srv := newFakeBridge(t)
+		c := newTestClient(srv, true, false)
+		c.tracked[endpointKey{"g", "ghost"}] = GatusEndpoint{Name: "ghost", Group: "g"}
+		if err := c.Process(nil); err != nil {
+			t.Fatalf("Process() = %v, want nil on 404", err)
+		}
+		if len(c.tracked) != 0 {
+			t.Errorf("tracked = %v, want empty", c.tracked)
+		}
+		_ = f
+	})
+
+	t.Run("unreachable bridge", func(t *testing.T) {
+		_, srv := newFakeBridge(t)
+		c := newTestClient(srv, true, false)
+		srv.Close()
+		if err := c.Process([]core.Service{web}); err == nil {
+			t.Error("Process() = nil, want error")
+		}
+	})
+
+	t.Run("dry run writes nothing", func(t *testing.T) {
+		f, srv := newFakeBridge(t, GatusEndpoint{Name: "old", Group: "g"})
+		c := newTestClient(srv, true, true)
+		_ = c.SyncState()
+		f.takeCalls()
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.takeCalls(); len(got) != 0 {
+			t.Errorf("calls = %v, want none", got)
+		}
+	})
+}
+
+func TestBuildPayload(t *testing.T) {
+	c := &Client{}
+	defaults := []string{"[STATUS] == 200", "[RESPONSE_TIME] < 500"}
+
+	tests := []struct {
+		name   string
+		labels map[string]string
+		router core.Router
+		hosts  []string
+		want   GatusEndpoint
+	}{
+		{
+			name:   "defaults",
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}},
+			want:   GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "https://app.local", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name:   "router-less service uses the default router name and service host",
+			router: core.Router{Name: "default"},
+			hosts:  []string{"svc.local"},
+			want:   GatusEndpoint{Name: "svc-default", Group: "Infrastructure", URL: "https://svc.local", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name: "every override",
+			labels: map[string]string{
+				"mesh.gatus.name":           "Primary DB",
+				"mesh.gatus.group":          "Backend",
+				"mesh.gatus.url":            "/healthz",
+				"mesh.gatus.method":         "post",
+				"mesh.gatus.interval":       "30s",
+				"mesh.gatus.body":           `{"query": "SELECT 1"}`,
+				"mesh.gatus.conditions":     "[STATUS] == 200, [RESPONSE_TIME] < 100",
+				"mesh.gatus.insecure":       "TRUE",
+				"mesh.gatus.ui.description": "Database check",
+				"mesh.gatus.headers":        "Authorization: Basic dXNlcjpwYXNz, Content-Type: application/json",
+			},
+			router: core.Router{Name: "api", Hosts: []string{"db.local"}},
+			want: GatusEndpoint{
+				Name: "Primary DB", Group: "Backend", URL: "https://db.local/healthz", Method: "POST", Interval: "30s",
+				Body:       `{"query": "SELECT 1"}`,
+				Conditions: []string{"[STATUS] == 200", "[RESPONSE_TIME] < 100"},
+				Headers:    map[string]string{"Authorization": "Basic dXNlcjpwYXNz", "Content-Type": "application/json"},
+				Client:     &GatusClient{Insecure: true},
+				UI:         &GatusUI{Description: "Database check"},
+			},
+		},
+		{
+			name: "router-level labels beat service labels",
+			labels: map[string]string{
+				"mesh.gatus.group":                        "Service",
+				"mesh.routers.api.gatus.group":            "Router",
+				"traefik.http.routers.api.mesh.gatus.url": "/legacy",
+			},
+			router: core.Router{Name: "api", Hosts: []string{"a.local"}},
+			want:   GatusEndpoint{Name: "svc-api", Group: "Router", URL: "https://a.local/legacy", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name:   "absolute URL replaces the detected one",
+			labels: map[string]string{"mesh.gatus.url": "http://internal:8080/status"},
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}, Paths: []string{"/app"}},
+			want:   GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "http://internal:8080/status", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name:   "path is part of the detected URL",
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}, Paths: []string{"/app"}},
+			want:   GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "https://app.local/app", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name:   "relative URL without any host yields no URL",
+			labels: map[string]string{"mesh.gatus.url": "/healthz"},
+			router: core.Router{Name: "default"},
+			want:   GatusEndpoint{Name: "svc-default", Group: "Infrastructure", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name:   "empty conditions are dropped",
+			labels: map[string]string{"mesh.gatus.conditions": " [STATUS] == 200 ,, ,[BODY] == ok"},
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}},
+			want:   GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "https://app.local", Method: "GET", Interval: "60s", Conditions: []string{"[STATUS] == 200", "[BODY] == ok"}},
+		},
+		{
+			name:   "only empty conditions keep the defaults",
+			labels: map[string]string{"mesh.gatus.conditions": " , ,"},
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}},
+			want:   GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "https://app.local", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name:   "malformed headers are skipped",
+			labels: map[string]string{"mesh.gatus.headers": "NoColon, : empty-name, X-Ok: 1, X-Empty:"},
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}},
+			want: GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "https://app.local", Method: "GET", Interval: "60s", Conditions: defaults,
+				Headers: map[string]string{"X-Ok": "1", "X-Empty": ""}},
+		},
+		{
+			name:   "only malformed headers leave Headers nil",
+			labels: map[string]string{"mesh.gatus.headers": "NoColon"},
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}},
+			want:   GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "https://app.local", Method: "GET", Interval: "60s", Conditions: defaults},
+		},
+		{
+			name:   "insecure other than true is ignored",
+			labels: map[string]string{"mesh.gatus.insecure": "yes"},
+			router: core.Router{Name: "web", Hosts: []string{"app.local"}},
+			want:   GatusEndpoint{Name: "svc-web", Group: "Infrastructure", URL: "https://app.local", Method: "GET", Interval: "60s", Conditions: defaults},
 		},
 	}
-	router := core.Router{Name: "api", Hosts: []string{"db.local"}}
-
-	payload := c.buildPayload(svc, router)
-
-	// Basic Overrides
-	if payload.Name != "Primary DB" {
-		t.Errorf("Expected Name 'Primary DB', got '%s'", payload.Name)
-	}
-	if payload.Group != "Backend" {
-		t.Errorf("Expected Group 'Backend', got '%s'", payload.Group)
-	}
-	if payload.Method != "POST" {
-		t.Errorf("Expected Method 'POST', got '%s'", payload.Method)
-	}
-	if payload.Interval != "30s" {
-		t.Errorf("Expected Interval '30s', got '%s'", payload.Interval)
-	}
-
-	// Relative URL Appending
-	if payload.URL != "https://db.local/healthz" {
-		t.Errorf("Expected URL 'https://db.local/healthz', got '%s'", payload.URL)
-	}
-
-	// Slice/Comma parsing
-	expectedConditions := []string{"[STATUS] == 200", "[RESPONSE_TIME] < 100"}
-	if !reflect.DeepEqual(payload.Conditions, expectedConditions) {
-		t.Errorf("Expected Conditions %v, got %v", expectedConditions, payload.Conditions)
-	}
-
-	// Nested Structs (Client & UI)
-	if payload.Client == nil || !payload.Client.Insecure {
-		t.Errorf("Expected Insecure Client true")
-	}
-	if payload.UI == nil || payload.UI.Description != "Database check" {
-		t.Errorf("Expected UI Description match")
-	}
-
-	// Map/Header parsing
-	expectedHeaders := map[string]string{
-		"Authorization": "Bearer token",
-		"Content-Type":  "application/json",
-	}
-	if !reflect.DeepEqual(payload.Headers, expectedHeaders) {
-		t.Errorf("Expected Headers %v, got %v", expectedHeaders, payload.Headers)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := core.Service{Name: "svc", Hosts: tc.hosts, Labels: tc.labels}
+			if got := c.buildPayload(s, tc.router); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("buildPayload() =\n %+v\nwant\n %+v", got, tc.want)
+			}
+		})
 	}
 }
 
-func TestBuildPayload_Defaults(t *testing.T) {
-	c := &Client{}
-	svc := core.Service{
-		Name:   "default-app",
-		Hosts:  []string{"app.local"},
-		Labels: map[string]string{}, // No Gatus labels
+func TestSameEndpoint(t *testing.T) {
+	base := GatusEndpoint{Name: "n", Group: "g", URL: "u", Method: "GET", Interval: "60s", Conditions: []string{"a"}, Headers: map[string]string{"k": "v"}}
+	mutate := func(f func(*GatusEndpoint)) GatusEndpoint {
+		e := base
+		e.Conditions = append([]string(nil), base.Conditions...)
+		e.Headers = map[string]string{"k": "v"}
+		f(&e)
+		return e
 	}
-	router := core.Router{Name: "web"}
-
-	payload := c.buildPayload(svc, router)
-
-	// Verify fallback formatting
-	if payload.Name != "default-app-web" {
-		t.Errorf("Expected formatted name 'default-app-web', got '%s'", payload.Name)
+	tests := []struct {
+		name string
+		b    GatusEndpoint
+		want bool
+	}{
+		{"identical", mutate(func(*GatusEndpoint) {}), true},
+		{"body, client and UI are ignored", mutate(func(e *GatusEndpoint) {
+			e.Body, e.Client, e.UI = "x", &GatusClient{Insecure: true}, &GatusUI{Description: "d"}
+		}), true},
+		{"missing headers differ", mutate(func(e *GatusEndpoint) { e.Headers = nil }), false},
+		{"url differs", mutate(func(e *GatusEndpoint) { e.URL = "v" }), false},
+		{"method differs", mutate(func(e *GatusEndpoint) { e.Method = "POST" }), false},
+		{"interval differs", mutate(func(e *GatusEndpoint) { e.Interval = "30s" }), false},
+		{"conditions differ", mutate(func(e *GatusEndpoint) { e.Conditions = []string{"b"} }), false},
+		{"header value differs", mutate(func(e *GatusEndpoint) { e.Headers["k"] = "w" }), false},
+		{"name differs", mutate(func(e *GatusEndpoint) { e.Name = "m" }), false},
+		{"group differs", mutate(func(e *GatusEndpoint) { e.Group = "h" }), false},
 	}
-	if payload.Group != "Infrastructure" {
-		t.Errorf("Expected default Group 'Infrastructure', got '%s'", payload.Group)
+	for _, tc := range tests {
+		if got := sameEndpoint(base, tc.b); got != tc.want {
+			t.Errorf("%s: sameEndpoint() = %v, want %v", tc.name, got, tc.want)
+		}
 	}
-	if payload.URL != "https://app.local" {
-		t.Errorf("Expected default URL 'https://app.local', got '%s'", payload.URL)
-	}
-	if payload.Method != "GET" {
-		t.Errorf("Expected default Method 'GET', got '%s'", payload.Method)
+	if !sameEndpoint(GatusEndpoint{}, GatusEndpoint{Headers: map[string]string{}}) {
+		t.Error("nil and empty header maps should compare equal")
 	}
 }
