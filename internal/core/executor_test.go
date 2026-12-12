@@ -72,3 +72,35 @@ func TestExecutor_Run_Failure(t *testing.T) {
 		t.Errorf("Expected function to be executed, but it wasn't")
 	}
 }
+
+func TestExecutor_RunDoesNotMutateCallerArgs(t *testing.T) {
+	args := make([]any, 2, 10) // spare capacity: a careless append would write into it
+	args[0], args[1] = "host", "a.zone"
+	_ = NewExecutor(false).Run("failing", func() error { return errors.New("boom") }, args...)
+	if spare := args[:4]; spare[2] != nil || spare[3] != nil {
+		t.Errorf("Run wrote into the caller's args: %v", spare)
+	}
+}
+
+func TestExecutor_RunTable(t *testing.T) {
+	boom := errors.New("boom")
+	tests := []struct {
+		name     string
+		dryRun   bool
+		fnErr    error
+		wantErr  error
+		wantCall bool
+	}{
+		{"dry run never calls, even a failing action", true, boom, nil, false},
+		{"dry run never calls a succeeding action", true, nil, nil, false},
+		{"live success", false, nil, nil, true},
+		{"live failure returns the same error", false, boom, boom, true},
+	}
+	for _, tc := range tests {
+		called := false
+		err := NewExecutor(tc.dryRun).Run(tc.name, func() error { called = true; return tc.fnErr }, "odd-args")
+		if !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) || called != tc.wantCall {
+			t.Errorf("%s: err=%v called=%v", tc.name, err, called)
+		}
+	}
+}

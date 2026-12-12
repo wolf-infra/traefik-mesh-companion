@@ -153,7 +153,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 			slog.Debug("Booting NetBird Provider (Internal)...")
 			if nb := netbird.New(&cfg.Internal, exec); nb != nil {
 				if err := nb.Init(); err != nil {
-					return nil, fmt.Errorf("NetBird: %w", err)
+					return nil, fmt.Errorf("netbird: %w", err)
 				}
 				processors = append(processors, nb)
 			}
@@ -169,7 +169,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 			slog.Debug("Booting Cloudflare Provider (External)...")
 			if cf := cloudflare.New(&cfg.External, exec); cf != nil {
 				if err := cf.Init(); err != nil {
-					return nil, fmt.Errorf("Cloudflare: %w", err)
+					return nil, fmt.Errorf("cloudflare: %w", err)
 				}
 				processors = append(processors, cf)
 			}
