@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cloudflare/cloudflare-go/v6/option"
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 )
@@ -194,15 +193,6 @@ func (f *fakeCloudflare) resetCalls() {
 	f.writes, f.reads = nil, nil
 }
 
-// testOptions point the SDK at srv and disable its retries (which sleep).
-func testOptions(srv *httptest.Server) []option.RequestOption {
-	return []option.RequestOption{
-		option.WithBaseURL(srv.URL),
-		option.WithHTTPClient(srv.Client()),
-		option.WithMaxRetries(0),
-	}
-}
-
 func newTestClient(t *testing.T, srv *httptest.Server, target string, p config.Pipeline, dryRun bool) *Client {
 	t.Helper()
 	c := &Client{
@@ -210,7 +200,8 @@ func newTestClient(t *testing.T, srv *httptest.Server, target string, p config.P
 		pipelineCfg: &p,
 		exec:        core.NewExecutor(dryRun),
 		zoneMap:     map[string]string{},
-		apiOptions:  testOptions(srv),
+		http:        srv.Client(),
+		baseURL:     srv.URL,
 	}
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)

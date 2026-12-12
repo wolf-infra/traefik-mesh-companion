@@ -12,14 +12,13 @@ package cloudflare
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/cloudflare/cloudflare-go/v6"
-	"github.com/cloudflare/cloudflare-go/v6/dns"
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/contracttest"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -53,6 +52,8 @@ func TestContractCloudflareLive(t *testing.T) {
 		cfCfg:       &Config{Token: token, Target: "example.com"},
 		pipelineCfg: &config.Pipeline{},
 		exec:        core.NewExecutor(false),
+		http:        &http.Client{Timeout: 30 * time.Second},
+		baseURL:     apiURL,
 		zoneMap:     map[string]string{},
 	}
 	if err := c.Init(); err != nil {
@@ -63,29 +64,29 @@ func TestContractCloudflareLive(t *testing.T) {
 		t.Fatalf("token does not see zone %s (sees %v)", zone, c.zoneMap)
 	}
 	ctx := context.Background()
-	ours := func() []dns.RecordResponse {
-		var out []dns.RecordResponse
-		iter := c.api.DNS.Records.ListAutoPaging(ctx, dns.RecordListParams{ZoneID: cloudflare.F(zoneID)})
-		for iter.Next() {
-			if r := iter.Current(); strings.HasPrefix(r.Name, "tmc-ci-") {
+	ours := func() []dnsRecord {
+		recs, err := c.listRecords(ctx, zoneID)
+		if err != nil {
+			t.Fatalf("listing records: %v", err)
+		}
+		var out []dnsRecord
+		for _, r := range recs {
+			if strings.HasPrefix(r.Name, "tmc-ci-") {
 				out = append(out, r)
 			}
-		}
-		if err := iter.Err(); err != nil {
-			t.Fatalf("listing records: %v", err)
 		}
 		return out
 	}
 	records := func() map[string]string {
 		out := map[string]string{}
 		for _, r := range ours() {
-			out[r.Name] = string(r.Type) + " " + r.Content
+			out[r.Name] = r.Type + " " + r.Content
 		}
 		return out
 	}
 	purge := func() {
 		for _, r := range ours() {
-			_, _ = c.api.DNS.Records.Delete(ctx, r.ID, dns.RecordDeleteParams{ZoneID: cloudflare.F(zoneID)})
+			_ = c.deleteRecord(ctx, zoneID, r.ID)
 		}
 	}
 	purge() // leftovers from a crashed run

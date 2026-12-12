@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"reflect"
+	"time"
 
-	"github.com/cloudflare/cloudflare-go/v6"
-	"github.com/cloudflare/cloudflare-go/v6/dns"
-	"github.com/cloudflare/cloudflare-go/v6/option"
-	"github.com/cloudflare/cloudflare-go/v6/zones"
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	provider "github.com/wolf-361/traefik-mesh-companion/internal/dns"
@@ -25,9 +23,9 @@ type Client struct {
 	pipelineCfg *config.Pipeline
 	exec        *core.Executor
 
-	api        *cloudflare.Client
-	apiOptions []option.RequestOption // tests point the SDK at a fake API
-	zoneMap    map[string]string
+	http    *http.Client
+	baseURL string // apiURL; tests point it at a fake API
+	zoneMap map[string]string
 
 	lastHosts   map[string]bool
 	lastIgnored map[string]bool
@@ -45,33 +43,21 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
 		cfCfg:       cfCfg,
 		pipelineCfg: pipelineCfg,
 		exec:        exec,
+		http:        &http.Client{Timeout: 30 * time.Second},
+		baseURL:     apiURL,
 		zoneMap:     make(map[string]string),
 	}
 }
 
 func (c *Client) Name() string { return "Cloudflare" }
 
-// Largest page sizes the API accepts: the SDK pages until it gets an empty page, so big pages
-// mean one request plus that final empty one for most accounts.
-const (
-	zonesPerPage   = 50
-	recordsPerPage = 5000
-)
-
 func (c *Client) Init() error {
-	c.api = cloudflare.NewClient(append([]option.RequestOption{option.WithAPIToken(c.cfCfg.Token)}, c.apiOptions...)...)
-
-	found := make(map[string]string)
-	iter := c.api.Zones.ListAutoPaging(context.Background(), zones.ZoneListParams{PerPage: cloudflare.F(float64(zonesPerPage))})
-	for iter.Next() {
-		z := iter.Current()
-		found[z.Name] = z.ID
-	}
-	if err := iter.Err(); err != nil {
+	zones, err := c.listZones(context.Background())
+	if err != nil {
 		return fmt.Errorf("failed to fetch zones from cloudflare: %w", err)
 	}
-	for name, id := range found {
-		c.zoneMap[name] = id
+	for _, z := range zones {
+		c.zoneMap[z.Name] = z.ID
 	}
 
 	slog.Info("Initialized Cloudflare Provider", "discovered_zones", len(c.zoneMap))
@@ -140,12 +126,8 @@ func (c *Client) Sync(activeHosts map[string]bool, ignoredHosts map[string]bool,
 }
 
 func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, target string, recordType string, cleanup bool) error {
-	var records []dns.RecordResponse
-	iter := c.api.DNS.Records.ListAutoPaging(ctx, dns.RecordListParams{ZoneID: cloudflare.F(zoneID), PerPage: cloudflare.F(float64(recordsPerPage))})
-	for iter.Next() {
-		records = append(records, iter.Current())
-	}
-	if err := iter.Err(); err != nil {
+	records, err := c.listRecords(ctx, zoneID)
+	if err != nil {
 		return err
 	}
 
@@ -153,14 +135,11 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 	for host := range activeHosts {
 		exists := false
 		for _, rec := range records {
-			if rec.Name == host && provider.IsAddressRecord(string(rec.Type)) {
+			if rec.Name == host && provider.IsAddressRecord(rec.Type) {
 				exists = true
-				if rec.Content != target || string(rec.Type) != recordType {
+				if rec.Content != target || rec.Type != recordType {
 					errs = append(errs, c.exec.Run("update Cloudflare record", func() error {
-						_, err := c.api.DNS.Records.Edit(ctx, rec.ID, dns.RecordEditParams{
-							ZoneID: cloudflare.F(zoneID), Body: recordBody(recordType, host, target),
-						})
-						return err
+						return c.editRecord(ctx, zoneID, rec.ID, desired(recordType, host, target))
 					}, "host", host, "target", target))
 				}
 				break
@@ -169,20 +148,16 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 
 		if !exists {
 			errs = append(errs, c.exec.Run("create Cloudflare record", func() error {
-				_, err := c.api.DNS.Records.New(ctx, dns.RecordNewParams{
-					ZoneID: cloudflare.F(zoneID), Body: recordBody(recordType, host, target),
-				})
-				return err
+				return c.createRecord(ctx, zoneID, desired(recordType, host, target))
 			}, "host", host, "target", target))
 		}
 	}
 
 	if cleanup {
 		for _, rec := range records {
-			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] && rec.Content == target && string(rec.Type) == recordType {
+			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] && rec.Content == target && rec.Type == recordType {
 				errs = append(errs, c.exec.Run("delete Cloudflare record", func() error {
-					_, err := c.api.DNS.Records.Delete(ctx, rec.ID, dns.RecordDeleteParams{ZoneID: cloudflare.F(zoneID)})
-					return err
+					return c.deleteRecord(ctx, zoneID, rec.ID)
 				}, "host", rec.Name))
 			}
 		}
@@ -191,21 +166,7 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 	return errors.Join(errs...)
 }
 
-// body is a record payload accepted by both create and edit.
-type body interface {
-	dns.RecordNewParamsBodyUnion
-	dns.RecordEditParamsBodyUnion
-}
-
-// recordBody builds a proxied record with automatic TTL.
-func recordBody(recordType, name, content string) body {
-	proxied, ttl := cloudflare.F(true), cloudflare.F(dns.TTL1)
-	switch recordType {
-	case "A":
-		return dns.ARecordParam{Type: cloudflare.F(dns.ARecordTypeA), Name: cloudflare.F(name), Content: cloudflare.F(content), Proxied: proxied, TTL: ttl}
-	case "AAAA":
-		return dns.AAAARecordParam{Type: cloudflare.F(dns.AAAARecordTypeAAAA), Name: cloudflare.F(name), Content: cloudflare.F(content), Proxied: proxied, TTL: ttl}
-	default:
-		return dns.CNAMERecordParam{Type: cloudflare.F(dns.CNAMERecordTypeCNAME), Name: cloudflare.F(name), Content: cloudflare.F(content), Proxied: proxied, TTL: ttl}
-	}
+// desired is the record TMC wants: proxied, with automatic TTL (1).
+func desired(recordType, name, content string) dnsRecord {
+	return dnsRecord{Type: recordType, Name: name, Content: content, Proxied: true, TTL: 1}
 }

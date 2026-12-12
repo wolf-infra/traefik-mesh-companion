@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
@@ -94,7 +93,7 @@ func TestInit(t *testing.T) {
 	for _, tc := range failures {
 		t.Run(tc.name, func(t *testing.T) {
 			f, srv := newFakeCloudflare(t, zoneExample)
-			c := &Client{cfCfg: &Config{Token: testToken, Target: tunnel}, zoneMap: map[string]string{}, apiOptions: testOptions(srv)}
+			c := &Client{cfCfg: &Config{Token: testToken, Target: tunnel}, zoneMap: map[string]string{}, http: srv.Client(), baseURL: srv.URL}
 			tc.setup(f, c, srv)
 			if err := c.Init(); err == nil {
 				t.Error("Init() = nil, want error")
@@ -286,10 +285,8 @@ func TestSync(t *testing.T) {
 			if got := f.writeCalls(); !reflect.DeepEqual(got, tc.wantWrites) {
 				t.Errorf("writes = %v, want %v", got, tc.wantWrites)
 			}
-			// Which zones were read; the SDK's extra request for the closing empty page is
-			// pinned separately in TestSyncReadsEveryPageOfRecords.
-			if got := slices.Compact(f.readCalls()); !reflect.DeepEqual(got, tc.wantReads) {
-				t.Errorf("zones read = %v, want %v", got, tc.wantReads)
+			if got := f.readCalls(); !reflect.DeepEqual(got, tc.wantReads) {
+				t.Errorf("reads = %v, want %v", got, tc.wantReads)
 			}
 		})
 	}
@@ -303,16 +300,16 @@ func TestSyncReadsEveryPageOfRecords(t *testing.T) {
 	c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
 	f.resetCalls()
 
-	// TMC asks for big pages: all 150 records come in one page, then the SDK stops at the
-	// first empty page. h149 must be found, not created again.
+	// TMC asks for big pages: all 150 records come in one page. h149 must be found, not
+	// created again.
 	if err := c.Sync(hosts("h149.example.com"), nil, tunnel, false); err != nil {
 		t.Fatal(err)
 	}
 	if w := f.writeCalls(); len(w) != 0 {
 		t.Errorf("writes = %v, want none", w)
 	}
-	if r := f.readCalls(); len(r) != 2 {
-		t.Errorf("reads = %v, want one full page and the empty page that ends the listing", r)
+	if r := f.readCalls(); len(r) != 1 {
+		t.Errorf("reads = %v, want a single page", r)
 	}
 }
 
