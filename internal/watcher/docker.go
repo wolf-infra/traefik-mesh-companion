@@ -3,6 +3,7 @@ package watcher
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +40,8 @@ func (d *Docker) List(ctx context.Context) ([]core.Service, error) {
 
 	var services []core.Service
 	for _, c := range containers.Items {
-		if c.Labels["traefik.enable"] != "true" {
+		// Same parsing as Traefik: "true", "True", "1"... all enable the container.
+		if enabled, _ := strconv.ParseBool(c.Labels["traefik.enable"]); !enabled {
 			continue
 		}
 		name := "unknown" // Safely handle missing names

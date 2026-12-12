@@ -60,8 +60,10 @@ func getEnvOrDefault(key, fallback string) string {
 	return fallback
 }
 
+// parseDuration returns raw as a positive duration, or fallback. Zero and negative values are
+// rejected: the watcher's ticker panics on them.
 func parseDuration(raw string, fallback time.Duration) time.Duration {
-	if d, err := time.ParseDuration(raw); err == nil {
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
 		return d
 	}
 	return fallback

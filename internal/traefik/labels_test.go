@@ -50,3 +50,64 @@ func TestSplitList(t *testing.T) {
 		t.Errorf("SplitList(\"\") = %v, want nil", got)
 	}
 }
+
+func TestServiceFromLabelsEdgeCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		labels      map[string]string
+		wantRouters []core.Router
+		wantHosts   []string
+	}{
+		{"nil labels", nil, nil, nil},
+		{"tcp and udp routers are ignored", map[string]string{
+			"traefik.tcp.routers.db.rule":  "HostSNI(`db.zone`)",
+			"traefik.udp.routers.dns.rule": "x",
+		}, nil, nil},
+		{"entrypoints without a rule make no router", map[string]string{
+			"traefik.http.routers.web.entrypoints": "websecure",
+		}, nil, nil},
+		{"an empty rule still makes a router without hosts", map[string]string{
+			"traefik.http.routers.web.rule": "",
+		}, []core.Router{{Name: "web"}}, nil},
+		{"router names may contain dots and dashes", map[string]string{
+			"traefik.http.routers.my.app-v2.rule": "Host(`v2.zone`)",
+		}, []core.Router{{Name: "my.app-v2", Hosts: []string{"v2.zone"}}}, []string{"v2.zone"}},
+		{"service hosts are deduplicated in router order", map[string]string{
+			"traefik.http.routers.b.rule": "Host(`shared.zone`, `b.zone`)",
+			"traefik.http.routers.a.rule": "Host(`a.zone`, `shared.zone`)",
+		}, []core.Router{
+			{Name: "a", Hosts: []string{"a.zone", "shared.zone"}},
+			{Name: "b", Hosts: []string{"shared.zone", "b.zone"}},
+		}, []string{"a.zone", "shared.zone", "b.zone"}},
+		{"a negated host is not a service host", map[string]string{
+			"traefik.http.routers.web.rule": "Host(`app.zone`) && !Host(`admin.zone`)",
+		}, []core.Router{{Name: "web", Hosts: []string{"app.zone"}}}, []string{"app.zone"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ServiceFromLabels("svc", tc.labels)
+			if got.Name != "svc" || !reflect.DeepEqual(got.Routers, tc.wantRouters) || !reflect.DeepEqual(got.Hosts, tc.wantHosts) {
+				t.Errorf("got routers %+v hosts %v, want routers %+v hosts %v", got.Routers, got.Hosts, tc.wantRouters, tc.wantHosts)
+			}
+		})
+	}
+}
+
+func TestSplitListTable(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want []string
+	}{
+		{"web", []string{"web"}},
+		{"web,websecure", []string{"web", "websecure"}},
+		{" web , websecure ", []string{"web", "websecure"}},
+		{",,web,,", []string{"web"}},
+		{" , ", nil},
+		{"web,web", []string{"web", "web"}},
+	}
+	for _, tc := range tests {
+		if got := SplitList(tc.raw); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("SplitList(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}

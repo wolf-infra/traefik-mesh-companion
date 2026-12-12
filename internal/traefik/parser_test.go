@@ -96,6 +96,60 @@ func TestParseRule(t *testing.T) {
 			expectedHosts: nil, // We only care about static Host() routing
 			expectedPaths: nil,
 		},
+		{
+			name:          "Paths keep their order of appearance",
+			rule:          "Path(`/health`) || PathPrefix(`/api`)",
+			expectedHosts: nil,
+			expectedPaths: []string{"/health", "/api"},
+		},
+		{
+			name:          "Negated Host is skipped",
+			rule:          "Host(`app.local`) && !Host(`admin.app.local`)",
+			expectedHosts: []string{"app.local"},
+			expectedPaths: nil,
+		},
+		{
+			name:          "Negation with spaces is skipped",
+			rule:          "PathPrefix(`/`) && ! PathPrefix(`/admin`)",
+			expectedHosts: nil,
+			expectedPaths: []string{"/"},
+		},
+		{
+			name:          "Negated group is not interpreted (only direct negation is)",
+			rule:          "!(Host(`a.local`))",
+			expectedHosts: []string{"a.local"},
+			expectedPaths: nil,
+		},
+		{
+			name:          "Lowercase matcher names are accepted",
+			rule:          "host(`app.local`) && pathprefix(`/x`)",
+			expectedHosts: []string{"app.local"},
+			expectedPaths: []string{"/x"},
+		},
+		{
+			name:          "Look-alike matcher names are ignored",
+			rule:          "XHost(`a.local`) || HostSNI(`b.local`) || PathRegexp(`^/v[0-9]+`) || ClientIP(`10.0.0.0/8`)",
+			expectedHosts: nil,
+			expectedPaths: nil,
+		},
+		{
+			name:          "Empty arguments are dropped",
+			rule:          "Host(``, `app.local`, ` `) && Path()",
+			expectedHosts: []string{"app.local"},
+			expectedPaths: nil,
+		},
+		{
+			name:          "Duplicate hosts are kept (deduplication happens later)",
+			rule:          "Host(`a.local`) || Host(`a.local`)",
+			expectedHosts: []string{"a.local", "a.local"},
+			expectedPaths: nil,
+		},
+		{
+			name:          "Whitespace-only rule",
+			rule:          "   ",
+			expectedHosts: nil,
+			expectedPaths: nil,
+		},
 	}
 
 	for _, tt := range tests {

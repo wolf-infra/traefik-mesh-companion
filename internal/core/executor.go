@@ -1,6 +1,9 @@
 package core
 
-import "log/slog"
+import (
+	"log/slog"
+	"slices"
+)
 
 // Executor handles state-mutating actions, enforcing Dry Run rules and standardizing logs.
 type Executor struct {
@@ -21,9 +24,9 @@ func (e *Executor) Run(action string, fn func() error, args ...any) error {
 	}
 
 	if err := fn(); err != nil {
-		// Assign the append result back to prevent underlying array mutation bugs.
-		args = append(args, "error", err)
-		slog.Error("Failed to "+action, args...)
+		// Copy before adding the error: args may be the caller's slice, and appending in place
+		// would write into its spare capacity.
+		slog.Error("Failed to "+action, slices.Concat(args, []any{"error", err})...)
 		return err
 	}
 
