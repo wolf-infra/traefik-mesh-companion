@@ -168,7 +168,22 @@ func (f *fakeKuma) GetStatusPage(_ context.Context, slug string) (*statuspage.St
 	if !ok {
 		return nil, fmt.Errorf("status page %q not found", slug)
 	}
-	return clonePage(p), nil
+	c := clonePage(p)
+	c.PublicGroupList = nil // like the real server: groups are only on the public HTTP API
+	return c, nil
+}
+
+func (f *fakeKuma) GetStatusPageGroups(_ context.Context, slug string) ([]statuspage.PublicGroup, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("GetStatusPageGroups"); err != nil {
+		return nil, err
+	}
+	p, ok := f.pages[slug]
+	if !ok {
+		return nil, fmt.Errorf("status page %q: HTTP 404", slug)
+	}
+	return clonePage(p).PublicGroupList, nil
 }
 
 func (f *fakeKuma) AddStatusPage(_ context.Context, title, slug string) error {
@@ -187,7 +202,23 @@ func (f *fakeKuma) SaveStatusPage(_ context.Context, sp *statuspage.StatusPage) 
 	if err := f.record("SaveStatusPage"); err != nil {
 		return nil, err
 	}
+	// Like the real server: a group ID must belong to this page; groups without an ID are
+	// created; groups left out of the list are deleted.
+	existing := map[int64]bool{}
+	if old, ok := f.pages[sp.Slug]; ok {
+		for _, g := range old.PublicGroupList {
+			existing[g.ID] = true
+		}
+	}
 	saved := clonePage(sp)
+	for i := range saved.PublicGroupList {
+		g := &saved.PublicGroupList[i]
+		if g.ID == 0 {
+			g.ID = f.id()
+		} else if !existing[g.ID] {
+			return nil, fmt.Errorf("TypeError: Cannot set properties of null (setting 'status_page_id')")
+		}
+	}
 	f.pages[sp.Slug] = saved
 	return clonePage(saved).PublicGroupList, nil
 }

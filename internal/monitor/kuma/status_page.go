@@ -55,8 +55,13 @@ func (m *StatusPageManager) SyncState(ctx context.Context) error {
 			continue
 		}
 
-		// Hydrate the cache
-		m.pageGroupsCache[p.Slug] = fullPage.PublicGroupList
+		// Hydrate the cache (GetStatusPage never returns groups: read them separately)
+		groups, err := m.client.GetStatusPageGroups(ctx, p.Slug)
+		if err != nil {
+			slog.Warn("Could not read status page groups", "slug", p.Slug, "error", err)
+		} else {
+			m.pageGroupsCache[p.Slug] = groups
+		}
 
 		// Enforce domain mapping using the HYDRATED page object
 		if p.Slug == m.cfg.GlobalStatusPageSlug && m.cfg.GlobalStatusPageDomain != "" {
@@ -90,10 +95,13 @@ func (m *StatusPageManager) ensureDomainMapping(ctx context.Context, page *statu
 		slog.Info("Enforcing domain mapping", "slug", page.Slug, "domain", cleanHost)
 		page.DomainNameList = append(page.DomainNameList, cleanHost)
 
-		// Force group restoration before save to prevent wipe-out
-		if cached, ok := m.pageGroupsCache[page.Slug]; ok {
-			page.PublicGroupList = cached
+		// Saving replaces every group: send the current ones, or don't save at all.
+		groups, err := m.groups(ctx, page.Slug)
+		if err != nil {
+			slog.Error("Not mapping domain: current groups unknown, saving would wipe them", "slug", page.Slug, "error", err)
+			return
 		}
+		page.PublicGroupList = groups
 
 		if _, err := m.client.SaveStatusPage(ctx, page); err != nil {
 			slog.Error("Failed to map domain", "error", err)
@@ -112,11 +120,12 @@ func (m *StatusPageManager) BindDomain(ctx context.Context, slug string, domain 
 }
 
 func (m *StatusPageManager) attachToGroup(ctx context.Context, page *statuspage.StatusPage, monitorID int64, monitorName, groupName string) {
-	if cached, ok := m.pageGroupsCache[page.Slug]; ok {
-		// Work on a copy: editing the cached slices in place would mark the change as done
-		// even when the save below fails, and the monitor would never be added.
-		page.PublicGroupList = cloneGroups(cached)
+	groups, err := m.groups(ctx, page.Slug)
+	if err != nil {
+		slog.Error("Not updating status page: current groups unknown, saving would wipe them", "slug", page.Slug, "error", err)
+		return
 	}
+	page.PublicGroupList = groups
 
 	changed := false
 	targetIdx := -1
@@ -220,4 +229,18 @@ func cloneGroups(groups []statuspage.PublicGroup) []statuspage.PublicGroup {
 		out[i] = g
 	}
 	return out
+}
+
+// groups returns a copy of a page's current groups, from the cache or from Kuma. Callers edit
+// the copy: editing the cache in place would mark a change as done even if the save fails.
+func (m *StatusPageManager) groups(ctx context.Context, slug string) ([]statuspage.PublicGroup, error) {
+	if cached, ok := m.pageGroupsCache[slug]; ok {
+		return cloneGroups(cached), nil
+	}
+	groups, err := m.client.GetStatusPageGroups(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	m.pageGroupsCache[slug] = groups
+	return cloneGroups(groups), nil
 }

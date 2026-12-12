@@ -77,9 +77,9 @@ func TestDialKumaSuccess(t *testing.T) {
 	t.Cleanup(func() { newKumaClient = old })
 	var gotURL string
 	var gotOpts int
-	newKumaClient = func(_ context.Context, url, _, _ string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
+	newKumaClient = func(ctx context.Context, url, u, p string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
 		gotURL, gotOpts = url, len(opts)
-		return &kumaClient.Client{}, nil
+		return fakeKumaConstructor(ctx, url, u, p, opts...)
 	}
 	api, err := dialKuma(context.Background(), "http://kuma:3001", "u", "p")
 	if err != nil || api == nil {
@@ -385,4 +385,9 @@ func TestResetClient(t *testing.T) {
 	if c.client != nil || c.statusManager != nil || c.tagManager != nil || c.coordinator != nil || c.synced {
 		t.Errorf("resetClient left state behind: %+v", c)
 	}
+}
+
+// fakeKumaConstructor stands in for kumaClient.New without a server.
+func fakeKumaConstructor(context.Context, string, string, string, ...kumaClient.Option) (*kumaClient.Client, error) {
+	return &kumaClient.Client{}, nil
 }
