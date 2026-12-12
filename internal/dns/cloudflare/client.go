@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"reflect"
+	"time"
 
-	"github.com/cloudflare/cloudflare-go"
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	provider "github.com/wolf-361/traefik-mesh-companion/internal/dns"
@@ -22,9 +23,9 @@ type Client struct {
 	pipelineCfg *config.Pipeline
 	exec        *core.Executor
 
-	api        *cloudflare.API
-	apiOptions []cloudflare.Option // tests point the SDK at a fake API
-	zoneMap    map[string]string
+	http    *http.Client
+	baseURL string // apiURL; tests point it at a fake API
+	zoneMap map[string]string
 
 	lastHosts   map[string]bool
 	lastIgnored map[string]bool
@@ -42,6 +43,8 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
 		cfCfg:       cfCfg,
 		pipelineCfg: pipelineCfg,
 		exec:        exec,
+		http:        &http.Client{Timeout: 30 * time.Second},
+		baseURL:     apiURL,
 		zoneMap:     make(map[string]string),
 	}
 }
@@ -49,18 +52,10 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
 func (c *Client) Name() string { return "Cloudflare" }
 
 func (c *Client) Init() error {
-	var err error
-	c.api, err = cloudflare.NewWithAPIToken(c.cfCfg.Token, c.apiOptions...)
-	if err != nil {
-		return fmt.Errorf("failed to initialize cloudflare client: %w", err)
-	}
-
-	ctx := context.Background()
-	zones, err := c.api.ListZones(ctx)
+	zones, err := c.listZones(context.Background())
 	if err != nil {
 		return fmt.Errorf("failed to fetch zones from cloudflare: %w", err)
 	}
-
 	for _, z := range zones {
 		c.zoneMap[z.Name] = z.ID
 	}
@@ -131,15 +126,12 @@ func (c *Client) Sync(activeHosts map[string]bool, ignoredHosts map[string]bool,
 }
 
 func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, target string, recordType string, cleanup bool) error {
-	rc := cloudflare.ZoneIdentifier(zoneID)
-	records, _, err := c.api.ListDNSRecords(ctx, rc, cloudflare.ListDNSRecordsParams{})
+	records, err := c.listRecords(ctx, zoneID)
 	if err != nil {
 		return err
 	}
 
-	proxied := true
 	var errs []error
-
 	for host := range activeHosts {
 		exists := false
 		for _, rec := range records {
@@ -147,11 +139,7 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 				exists = true
 				if rec.Content != target || rec.Type != recordType {
 					errs = append(errs, c.exec.Run("update Cloudflare record", func() error {
-						params := cloudflare.UpdateDNSRecordParams{
-							ID: rec.ID, Type: recordType, Name: host, Content: target, Proxied: &proxied, TTL: 1,
-						}
-						_, err := c.api.UpdateDNSRecord(ctx, rc, params)
-						return err
+						return c.editRecord(ctx, zoneID, rec.ID, desired(recordType, host, target))
 					}, "host", host, "target", target))
 				}
 				break
@@ -160,11 +148,7 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 
 		if !exists {
 			errs = append(errs, c.exec.Run("create Cloudflare record", func() error {
-				params := cloudflare.CreateDNSRecordParams{
-					Type: recordType, Name: host, Content: target, Proxied: &proxied, TTL: 1,
-				}
-				_, err := c.api.CreateDNSRecord(ctx, rc, params)
-				return err
+				return c.createRecord(ctx, zoneID, desired(recordType, host, target))
 			}, "host", host, "target", target))
 		}
 	}
@@ -173,11 +157,16 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 		for _, rec := range records {
 			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] && rec.Content == target && rec.Type == recordType {
 				errs = append(errs, c.exec.Run("delete Cloudflare record", func() error {
-					return c.api.DeleteDNSRecord(ctx, rc, rec.ID)
+					return c.deleteRecord(ctx, zoneID, rec.ID)
 				}, "host", rec.Name))
 			}
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+// desired is the record TMC wants: proxied, with automatic TTL (1).
+func desired(recordType, name, content string) dnsRecord {
+	return dnsRecord{Type: recordType, Name: name, Content: content, Proxied: true, TTL: 1}
 }

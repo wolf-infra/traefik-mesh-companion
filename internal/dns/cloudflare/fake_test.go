@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cloudflare/cloudflare-go"
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 )
@@ -79,12 +78,12 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
 	case len(parts) == 1 && parts[0] == "zones" && r.Method == http.MethodGet:
-		writePage(w, r, f.zones)
+		writePage(w, r, f.zones, 20)
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "dns_records":
 		zoneID := parts[1]
 		switch r.Method {
 		case http.MethodGet:
-			writePage(w, r, f.records[zoneID])
+			writePage(w, r, f.records[zoneID], 100)
 		case http.MethodPost:
 			var rec fakeRecord
 			_ = json.NewDecoder(r.Body).Decode(&rec)
@@ -134,15 +133,16 @@ func writeEnvelope(w http.ResponseWriter, status int, result any, info map[strin
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// writePage serves one page of items, honouring page and per_page like the real API.
-func writePage[T any](w http.ResponseWriter, r *http.Request, items []T) {
+// writePage serves one page of items, honouring page and per_page like the real API (whose
+// default page size differs per endpoint: 20 zones, 100 DNS records).
+func writePage[T any](w http.ResponseWriter, r *http.Request, items []T, defaultPerPage int) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
 	if page < 1 {
 		page = 1
 	}
 	if perPage < 1 {
-		perPage = 20
+		perPage = defaultPerPage
 	}
 	start := min((page-1)*perPage, len(items))
 	end := min(start+perPage, len(items))
@@ -193,16 +193,6 @@ func (f *fakeCloudflare) resetCalls() {
 	f.writes, f.reads = nil, nil
 }
 
-// testOptions point the SDK at srv and disable its retries and rate limit (both sleep).
-func testOptions(srv *httptest.Server) []cloudflare.Option {
-	return []cloudflare.Option{
-		cloudflare.BaseURL(srv.URL),
-		cloudflare.HTTPClient(srv.Client()),
-		cloudflare.UsingRetryPolicy(0, 0, 0),
-		cloudflare.UsingRateLimit(10000),
-	}
-}
-
 func newTestClient(t *testing.T, srv *httptest.Server, target string, p config.Pipeline, dryRun bool) *Client {
 	t.Helper()
 	c := &Client{
@@ -210,7 +200,8 @@ func newTestClient(t *testing.T, srv *httptest.Server, target string, p config.P
 		pipelineCfg: &p,
 		exec:        core.NewExecutor(dryRun),
 		zoneMap:     map[string]string{},
-		apiOptions:  testOptions(srv),
+		http:        srv.Client(),
+		baseURL:     srv.URL,
 	}
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)

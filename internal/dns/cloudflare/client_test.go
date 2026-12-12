@@ -84,7 +84,7 @@ func TestInit(t *testing.T) {
 		name  string
 		setup func(f *fakeCloudflare, c *Client, srv *httptest.Server)
 	}{
-		{"empty token is rejected by the SDK", func(_ *fakeCloudflare, c *Client, _ *httptest.Server) { c.cfCfg.Token = "" }},
+		{"empty token is rejected by the API", func(_ *fakeCloudflare, c *Client, _ *httptest.Server) { c.cfCfg.Token = "" }},
 		{"wrong token is rejected by the API", func(_ *fakeCloudflare, c *Client, _ *httptest.Server) { c.cfCfg.Token = "wrong" }},
 		{"server error", func(f *fakeCloudflare, _ *Client, _ *httptest.Server) { f.fail["GET /zones"] = 500 }},
 		{"malformed JSON", func(f *fakeCloudflare, _ *Client, _ *httptest.Server) { f.badJSON["GET /zones"] = true }},
@@ -93,7 +93,7 @@ func TestInit(t *testing.T) {
 	for _, tc := range failures {
 		t.Run(tc.name, func(t *testing.T) {
 			f, srv := newFakeCloudflare(t, zoneExample)
-			c := &Client{cfCfg: &Config{Token: testToken, Target: tunnel}, zoneMap: map[string]string{}, apiOptions: testOptions(srv)}
+			c := &Client{cfCfg: &Config{Token: testToken, Target: tunnel}, zoneMap: map[string]string{}, http: srv.Client(), baseURL: srv.URL}
 			tc.setup(f, c, srv)
 			if err := c.Init(); err == nil {
 				t.Error("Init() = nil, want error")
@@ -300,15 +300,16 @@ func TestSyncReadsEveryPageOfRecords(t *testing.T) {
 	c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
 	f.resetCalls()
 
-	// h149 sits on the second page: it must be found, not created again.
+	// TMC asks for big pages: all 150 records come in one page. h149 must be found, not
+	// created again.
 	if err := c.Sync(hosts("h149.example.com"), nil, tunnel, false); err != nil {
 		t.Fatal(err)
 	}
 	if w := f.writeCalls(); len(w) != 0 {
 		t.Errorf("writes = %v, want none", w)
 	}
-	if r := f.readCalls(); len(r) != 2 {
-		t.Errorf("reads = %v, want 2 pages", r)
+	if r := f.readCalls(); len(r) != 1 {
+		t.Errorf("reads = %v, want a single page", r)
 	}
 }
 
