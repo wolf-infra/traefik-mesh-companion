@@ -4,7 +4,7 @@ go 1.26.1
 
 require (
 	github.com/breml/go-uptime-kuma-client v0.4.2
-	github.com/cloudflare/cloudflare-go v0.117.0
+	github.com/cloudflare/cloudflare-go v0.119.0
 	github.com/moby/moby/api v1.57.1
 	github.com/moby/moby/client v0.6.4
 )
