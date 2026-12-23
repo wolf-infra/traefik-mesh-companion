@@ -2,9 +2,15 @@
 # Discovers Ingress + Traefik IngressRoute objects and syncs their hosts to
 # NetBird / Cloudflare / Uptime Kuma / Gatus. It never touches certificates.
 #
-# Tokens come from the Secret "traefik-mesh-companion" (create it yourself, e.g. a
-# SOPS-encrypted secret decrypted by Flux), with keys such as:
-#   NETBIRD_API_TOKEN, CLOUDFLARE_API_TOKEN, KUMA_URL, KUMA_USERNAME, KUMA_PASSWORD
+# As shipped: Cloudflare + Uptime Kuma, in dry run (it logs what it would do).
+# Credentials come from the Secret "traefik-mesh-companion", which you create
+# (kubectl create secret, or e.g. SOPS + Flux). The pod does not start until it
+# exists. Keys, per provider you enable:
+#   Cloudflare:  CLOUDFLARE_API_TOKEN
+#   Uptime Kuma: KUMA_URL, KUMA_USERNAME, KUMA_PASSWORD
+#   NetBird:     NETBIRD_API_TOKEN
+#   Gatus:       GATUS_BRIDGE_URL (and GATUS_API_KEY if the bridge wants one)
+# A provider that is selected but lacks its keys stops TMC at startup, naming them.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -57,20 +63,25 @@ spec:
             - { name: WATCHER, value: kubernetes }
             - { name: SYNC_INTERVAL, value: 1m }
             - { name: DRY_RUN, value: "true" }          # flip to "false" once the logs look right
-            # Internal DNS: off by default, an AdGuard wildcard + NetBird nameserver group
-            # already resolve names. Set to "netbird" to manage per-host records instead.
-            - { name: INTERNAL_PROVIDER, value: none }
-            - { name: NETBIRD_TARGET_IP, value: 10.10.20.200 }   # Traefik's MetalLB IP
-            # External DNS: only objects annotated mesh.dns.external: "true".
-            - { name: EXTERNAL_PROVIDER, value: none }          # "cloudflare" to enable
-            - { name: CLOUDFLARE_TARGET_DOMAIN, value: your-tunnel-uuid.cfargotunnel.com }
-            - { name: EXTERNAL_CLEANUP, value: "false" }
             - { name: DNS_OWNER, value: traefik-mesh-companion } # distinct per instance sharing a zone
-            # Monitoring
-            - { name: MONITOR_PROVIDER, value: none }           # "kuma" or "gatus"
-            - { name: KUMA_AUTOSETUP, value: "true" }           # a fresh Kuma gets its admin from the Secret
+            # External DNS (Cloudflare): only objects annotated mesh.dns.external: "true".
+            # Set to none to disable.
+            - { name: EXTERNAL_PROVIDER, value: cloudflare }
+            - { name: CLOUDFLARE_TARGET_DOMAIN, value: your-tunnel-uuid.cfargotunnel.com } # or an IP
+            - { name: EXTERNAL_CLEANUP, value: "false" }  # "true" deletes records of removed objects
+            # Internal DNS (NetBird): every object, unless INTERNAL_FILTER_LABEL/INTERNAL_FILTER say
+            # otherwise. To enable, uncomment both lines and add NETBIRD_API_TOKEN to the Secret.
+            # - { name: INTERNAL_PROVIDER, value: netbird }
+            # - { name: NETBIRD_TARGET_IP, value: 192.0.2.10 } # Traefik's IP as NetBird peers reach it
+            # Monitoring: "kuma", "gatus" or "none".
+            - { name: MONITOR_PROVIDER, value: kuma }
+            - { name: KUMA_AUTO_ENABLE, value: "false" }  # "true" monitors every host, else only mesh.kuma.enable: "true"
+            # If Kuma has never been set up (fresh install, still on its "create admin" page), create
+            # its first user from KUMA_USERNAME/KUMA_PASSWORD, so a rebuilt cluster needs no clicks.
+            # It does nothing on a Kuma that already has a user. It also runs in dry run.
+            - { name: KUMA_AUTOSETUP, value: "true" }
           envFrom:
-            - secretRef: { name: traefik-mesh-companion, optional: true }
+            - secretRef: { name: traefik-mesh-companion }   # required: holds the credentials
           readinessProbe:   # fails while the API server is unreachable
             exec: { command: [/companion, -health] }
             periodSeconds: 30

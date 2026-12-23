@@ -46,7 +46,7 @@ Several instances (one per Docker host) can share one Uptime Kuma through the [c
 
 ## Quick Start (Docker Compose)
 
-Deploy the companion as a sidecar alongside your Traefik instance. 
+Run TMC next to Traefik. This example assumes Traefik has a public entrypoint `websecure` and an entrypoint `internal` bound to the host's NetBird IP; use your own entrypoint names in the filters and labels. It starts in dry run with cleanup off.
 
 ```yaml
 services:
@@ -65,20 +65,20 @@ services:
     restart: unless-stopped
     environment:
       - DOCKER_HOST=tcp://socket-proxy:2375
-      - SYNC_INTERVAL=1m
+      - DRY_RUN=true                 # log what would change; set to false once the log looks right
 
-      # --- Internal Pipeline (NetBird) ---
+      # --- Internal DNS (NetBird): routers on the "internal" entrypoint ---
       - INTERNAL_PROVIDER=netbird
       - INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints  # without it every router is internal
       - INTERNAL_FILTER=internal
-      - INTERNAL_CLEANUP=true
+      - INTERNAL_CLEANUP=false       # turn cleanup on once the dry-run log looks right
       - NETBIRD_API_TOKEN=your_netbird_token
-      - NETBIRD_TARGET_IP=100.64.0.5
+      - NETBIRD_TARGET_IP=100.64.0.5 # this host's NetBird IP, where Traefik listens
 
-      # --- External Pipeline (Cloudflare) ---
+      # --- External DNS (Cloudflare): routers on the "websecure" entrypoint ---
       - EXTERNAL_PROVIDER=cloudflare
-      - EXTERNAL_FILTER=https
-      - EXTERNAL_CLEANUP=true
+      - EXTERNAL_FILTER=websecure    # the default, https, rarely matches a real entrypoint name
+      - EXTERNAL_CLEANUP=false       # turn cleanup on once the dry-run log looks right
       - CLOUDFLARE_API_TOKEN=your_cf_token
       - CLOUDFLARE_TARGET_DOMAIN=your-tunnel-uuid.cfargotunnel.com
 
@@ -87,10 +87,41 @@ services:
       - KUMA_URL=http://kuma.your-address.ca
       - KUMA_USERNAME=admin
       - KUMA_PASSWORD=${KUMA_PASS}
-      - KUMA_AUTO_ENABLE=true
+      - KUMA_AUTO_ENABLE=true        # monitor every router, not only those labeled mesh.kuma.enable=true
       - KUMA_GLOBAL_STATUS_PAGE=home-lab
-      - KUMA_GLOBAL_STATUS_PAGE_DOMAIN=status.your-domain.ca
+
+  whoami:                            # an example app, public and on the mesh
+    image: traefik/whoami
+    labels:
+      - traefik.enable=true          # TMC skips containers without it
+      - traefik.http.routers.whoami.rule=Host(`whoami.example.com`)
+      - traefik.http.routers.whoami.entrypoints=websecure,internal
 ```
+
+`whoami.example.com` gets a NetBird `A` record (it has the `internal` entrypoint, and NetBird has a DNS zone `example.com`), a Cloudflare `CNAME` to the tunnel (it has `websecure`), and a Kuma monitor on `https://whoami.example.com`.
+
+Dry run only skips writes: TMC still reads zones, records and monitors from every provider, so the tokens, URLs and passwords must be real. A DNS provider it cannot reach stops startup; a monitoring provider is retried every sync. With Uptime Kuma, dry run skips monitor creation only: status pages, their custom domains, and tags and status-page placement of monitors that already exist are still written, and `KUMA_AUTOSETUP` still sets up a fresh Kuma.
+
+**Expected output** (`docker logs traefik-mesh-companion`; timestamps removed), with NetBird and Kuma enabled:
+
+```text
+level=INFO msg="Starting Traefik Mesh Companion" version=2.0.0 watcher=docker log_level=info dry_run=true sync_interval=1m0s dns_resync_interval=1h0m0s
+level=WARN msg="DRY RUN MODE ENABLED. No remote state will be altered."
+level=INFO msg="Internal DNS enabled" provider=netbird filter="traefik.http.routers.*.entrypoints=internal" cleanup=false cleanup_force=false target=100.64.0.5 api_url=https://api.netbird.io/api ownership="in memory"
+level=INFO msg="Initialized NetBird Provider" discovered_zones=1
+level=INFO msg="Monitoring enabled" provider=kuma url=http://kuma.your-address.ca username=admin auto_enable=true autosetup=false coordinator=local global_status_page=home-lab
+level=INFO msg="No KUMA_COORDINATOR_URL set, managing status pages locally"
+level=INFO msg="Starting Docker socket watcher..."
+level=INFO msg="[DRY RUN] Would create NetBird record" host=whoami.example.com target=100.64.0.5
+```
+
+Cloudflare adds the same kind of lines (`External DNS enabled ... filter="traefik.http.routers.*.entrypoints=websecure" ... owner=traefik-mesh-companion`, then `[DRY RUN] Would create Cloudflare record host=... target=...`), and Kuma logs `Successfully connected to Uptime Kuma` and `[DRY RUN] Would create Uptime Kuma monitor name="whoami (whoami)"`. Watch for:
+
+* `Skipping host: no matching NetBird zone found` (or Cloudflare): create the zone, or the host is not meant for that provider.
+* No `Would create` line for a router: check its entrypoints against the filters (see [Filters](#filters)).
+* `Nothing to do: set at least one of INTERNAL_PROVIDER, EXTERNAL_PROVIDER or MONITOR_PROVIDER`: every provider is `none` (the default).
+
+When the log looks right, set `DRY_RUN=false`, then `INTERNAL_CLEANUP=true` and `EXTERNAL_CLEANUP=true` if you want records of removed services deleted.
 
 ### Docker socket access
 
@@ -112,8 +143,9 @@ Dots in names become `-`. Services are named `<namespace>/<name>`. Annotations s
 
 > Kubernetes caps unprefixed annotation keys at 63 characters, so router-level keys like `mesh.routers.<ns>-<name>.kuma.accepted_status_codes` often don't fit. Since one object is one service, prefer the service-level form (`mesh.kuma.<property>`).
 
+The manifest ships with Cloudflare and Uptime Kuma selected, NetBird off, and `DRY_RUN=true`. Credentials live in a Secret named `traefik-mesh-companion` that you create; the pod waits for it. Create it with the keys of the providers you keep, then apply:
+
 ```bash
-# Review the env block (DRY_RUN defaults to "true" in this manifest), then:
 kubectl create namespace traefik-mesh-companion
 kubectl -n traefik-mesh-companion create secret generic traefik-mesh-companion \
   --from-literal=CLOUDFLARE_API_TOKEN=... --from-literal=KUMA_URL=... \
@@ -121,6 +153,17 @@ kubectl -n traefik-mesh-companion create secret generic traefik-mesh-companion \
 kubectl apply -f deploy/kubernetes/traefik-mesh-companion.yaml
 kubectl -n traefik-mesh-companion logs deploy/traefik-mesh-companion -f
 ```
+
+To change providers, edit the Deployment's `env` block:
+
+| Provider | Lines in the manifest | Secret keys |
+| :--- | :--- | :--- |
+| Cloudflare (on) | `EXTERNAL_PROVIDER: cloudflare` and `CLOUDFLARE_TARGET_DOMAIN` (your tunnel's `<uuid>.cfargotunnel.com`, or an IP). Set `EXTERNAL_PROVIDER` to `none` to turn it off. | `CLOUDFLARE_API_TOKEN` |
+| Uptime Kuma (on) | `MONITOR_PROVIDER: kuma`. `KUMA_AUTO_ENABLE: "false"` monitors only objects annotated `mesh.kuma.enable: "true"`. | `KUMA_URL`, `KUMA_USERNAME`, `KUMA_PASSWORD` |
+| Gatus | `MONITOR_PROVIDER: gatus` instead of `kuma` (add `GATUS_AUTO_ENABLE: "true"` to monitor everything). | `GATUS_BRIDGE_URL`, optional `GATUS_API_KEY` |
+| NetBird (off) | Uncomment `INTERNAL_PROVIDER: netbird` and `NETBIRD_TARGET_IP`, and set the IP NetBird peers use to reach Traefik. | `NETBIRD_API_TOKEN` |
+
+With every provider set to `none`, TMC exits with `Nothing to do` and the pod restarts in a loop; a provider without its Secret keys also stops it at startup, naming the missing variables. `KUMA_AUTOSETUP: "true"` creates Kuma's first user from `KUMA_USERNAME`/`KUMA_PASSWORD` when Kuma has never been set up, and does nothing otherwise. Once the logs show the `[DRY RUN] Would create ...` lines you expect, set `DRY_RUN: "false"`, and `EXTERNAL_CLEANUP: "true"` if records of deleted objects should go too.
 
 The manifest ([`deploy/kubernetes/traefik-mesh-companion.yaml`](deploy/kubernetes/traefik-mesh-companion.yaml)) runs one replica as non-root with a read-only root filesystem, in a `restricted` Pod Security namespace. Its RBAC is read-only and limited to what it discovers:
 
@@ -181,7 +224,7 @@ Boolean settings take `true`/`false` (also `1`/`0`, `t`/`f`), in any case. TMC r
 | `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
 | `CLEANUP_FORCE` | `false` | If true, large deletions skip the 10-minute hold and go through at once (the grace period still applies). For an intentional wipe; see [Cleanup safety](#cleanup-safety). |
 | `DNS_OWNER` | `traefik-mesh-companion` | Marks the DNS records this instance manages; it only updates and deletes its own (see [DNS Providers](#dns-providers)). Instances sharing a zone or a target (several Docker hosts behind one public IP, one tunnel) must each set a distinct value (e.g., `roma`, `firenze`). Keep it short: Cloudflare comments are limited to 100 characters on the Free plan. |
-| `DRY_RUN` | `false` | If true, logs API actions instead of executing them. The one exception to strict parsing: a value that is not a boolean (e.g. `yes`) means dry run, with a warning. |
+| `DRY_RUN` | `false` | If true, logs the records and monitors it would create, change or delete instead of doing it. Providers are still read, so credentials must be valid (Kuma exceptions: see [Quick Start](#quick-start-docker-compose)). The one exception to strict parsing: a value that is not a boolean (e.g. `yes`) means dry run, with a warning. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `none` | Provider for the internal network (e.g., `netbird`). |
