@@ -81,9 +81,19 @@ jobs:
           NETBIRD_TEST_TOKEN: ${{ secrets.NETBIRD_TEST_TOKEN }}
           NETBIRD_TEST_ZONE: ${{ secrets.NETBIRD_TEST_ZONE }}
 
+  vuln:
+    # New advisories appear without any code change; PRs get the advisory govulncheck job in CI.
+    name: govulncheck
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-file: go.mod
+
   report:
     name: Report failures
-    needs: [spec, services, live]
+    needs: [spec, services, live, vuln]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
