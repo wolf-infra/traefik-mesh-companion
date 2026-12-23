@@ -54,7 +54,9 @@ func setupKuma(t *testing.T, cfg *Config) {
 	if err != nil {
 		t.Fatalf("setting up Kuma: %v", err)
 	}
-	_ = api.(kumaConn).Disconnect()
+	if conn, ok := api.(kumaConn); ok {
+		_ = conn.Disconnect()
+	}
 }
 
 // TestContractKumaAutosetup runs first, so in CI it meets a Kuma that was never set up

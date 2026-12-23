@@ -2,6 +2,7 @@ version: "2"
 
 run:
   timeout: 5m
+  build-tags: [contract] # type-check the contract tests too: no PR job compiles them otherwise
 
 linters:
   default: none
@@ -17,3 +18,7 @@ linters:
     errcheck:
       check-type-assertions: true
       check-blank: false
+
+formatters:
+  enable:
+    - gofmt
