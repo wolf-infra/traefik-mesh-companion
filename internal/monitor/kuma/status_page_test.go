@@ -2,7 +2,10 @@ package kuma
 
 import (
 	"context"
+	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/breml/go-uptime-kuma-client/statuspage"
@@ -111,10 +114,9 @@ func newPages(f *fakeKuma, global, domain string) *StatusPageManager {
 }
 
 func TestStatusPageSyncState(t *testing.T) {
-	t.Run("caches groups and maps the global domain once", func(t *testing.T) {
+	t.Run("maps the global domain once", func(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("home", groupOf("Services", 1))
-		f.addPage("ops")
 		m := newPages(f, "home", "https://status.example.com")
 		for range 2 {
 			if err := m.SyncState(context.Background()); err != nil {
@@ -127,43 +129,27 @@ func TestStatusPageSyncState(t *testing.T) {
 		if got, want := f.layout("home"), []string{"Services: 1"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("groups were lost while mapping the domain: %v", got)
 		}
-		if len(m.pageGroupsCache) != 2 {
-			t.Errorf("cache = %v", m.pageGroupsCache)
+	})
+
+	t.Run("without a global page or domain nothing is touched", func(t *testing.T) {
+		for _, cfg := range [][2]string{{"home", ""}, {"", "status.example.com"}, {"none", "status.example.com"}} {
+			f := newFakeKuma()
+			f.addPage("home")
+			if err := newPages(f, cfg[0], cfg[1]).SyncState(context.Background()); err != nil {
+				t.Errorf("%v: SyncState() = %v", cfg, err)
+			}
+			if calls := f.takeCalls(); len(calls) != 0 {
+				t.Errorf("%v: unexpected calls %v", cfg, calls)
+			}
 		}
 	})
 
-	t.Run("without a global domain nothing is saved", func(t *testing.T) {
+	t.Run("an unreadable global page is reported", func(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("home")
-		m := newPages(f, "home", "")
-		_ = m.SyncState(context.Background())
-		if f.countCalls("SaveStatusPage") != 0 {
-			t.Error("unexpected save")
-		}
-	})
-
-	t.Run("listing pages fails", func(t *testing.T) {
-		f := newFakeKuma()
-		f.fail["GetStatusPages"] = errInjected
-		if err := newPages(f, "home", "").SyncState(context.Background()); err == nil {
+		f.fail["GetStatusPageGroups"] = errInjected
+		if err := newPages(f, "home", "status.example.com").SyncState(context.Background()); err == nil {
 			t.Error("SyncState() = nil, want error")
-		}
-	})
-
-	t.Run("a page that cannot be read is skipped", func(t *testing.T) {
-		f := newFakeKuma()
-		f.addPage("broken")
-		f.addPage("ok")
-		f.fail["GetStatusPage:broken"] = errInjected
-		m := newPages(f, "", "")
-		if err := m.SyncState(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := m.pageGroupsCache["broken"]; ok {
-			t.Error("unreadable page should not be cached")
-		}
-		if _, ok := m.pageGroupsCache["ok"]; !ok {
-			t.Error("readable page should be cached")
 		}
 	})
 }
@@ -227,12 +213,12 @@ func TestBindDomain(t *testing.T) {
 			t.Error("BindDomain() = nil, want error")
 		}
 	})
-	t.Run("a failed save is logged, not fatal", func(t *testing.T) {
+	t.Run("a failed save is reported", func(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("public")
 		f.fail["SaveStatusPage"] = errInjected
-		if err := newPages(f, "", "").BindDomain(context.Background(), "public", "x.example.com"); err != nil {
-			t.Errorf("BindDomain() = %v", err)
+		if err := newPages(f, "", "").BindDomain(context.Background(), "public", "x.example.com"); err == nil {
+			t.Error("BindDomain() = nil, want error")
 		}
 	})
 }
@@ -318,7 +304,7 @@ func TestProcessStatusPages(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed save leaves the cache untouched so the next run retries", func(t *testing.T) {
+	t.Run("a failed save is retried on the next run", func(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("home", groupOf("Services", 1))
 		m := newPages(f, "home", "")
@@ -352,36 +338,127 @@ func TestUnknownGroupsAreNeverWiped(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("home", groupOf("Existing", 1))
 		f.fail["GetStatusPageGroups"] = errInjected
-		if err := newPages(f, "", "").BindDomain(context.Background(), "home", "status.example.com"); err != nil {
-			t.Fatal(err)
+		if err := newPages(f, "", "").BindDomain(context.Background(), "home", "status.example.com"); err == nil {
+			t.Error("BindDomain() = nil, want error")
 		}
 		if f.countCalls("SaveStatusPage") != 0 {
 			t.Error("saved a page whose groups were unknown")
 		}
 	})
-	t.Run("sync state skips the cache for unreadable groups", func(t *testing.T) {
+}
+
+// editInUI changes a page in Kuma behind TMC's back, like a user in the Kuma UI would.
+func (f *fakeKuma) editInUI(slug string, edit func(p *statuspage.StatusPage)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	edit(f.pages[slug])
+}
+
+// Kuma deletes every group and monitor missing from a save, so each save must start from the
+// page as it is in Kuma now, not as TMC last saw it.
+func TestStatusPageSaveKeepsChangesMadeOutsideTMC(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("group added in the UI survives an attach", func(t *testing.T) {
 		f := newFakeKuma()
-		f.addPage("home", groupOf("Existing", 1))
-		f.fail["GetStatusPageGroups"] = errInjected
-		m := newPages(f, "", "")
-		if err := m.SyncState(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if _, cached := m.pageGroupsCache["home"]; cached {
-			t.Error("unreadable groups must not be cached as empty")
-		}
-	})
-	t.Run("groups are read once, then served from the cache", func(t *testing.T) {
-		f := newFakeKuma()
-		f.addPage("home", groupOf("Existing", 1))
+		f.addPage("home", groupOf("Services", 1))
 		m := newPages(f, "home", "")
-		m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil)
-		m.ProcessStatusPages(context.Background(), 6, "mon", nil, nil)
-		if got := f.countCalls("GetStatusPageGroups"); got != 1 {
-			t.Errorf("GetStatusPageGroups calls = %d, want 1", got)
-		}
-		if got, want := f.layout("home"), []string{"Existing: 1", "Services: 5 6"}; !reflect.DeepEqual(got, want) {
+		m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{})
+		f.editInUI("home", func(p *statuspage.StatusPage) {
+			g := groupOf("Manual", 50)
+			g.ID = 999
+			p.PublicGroupList = append(p.PublicGroupList, g)
+		})
+
+		m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{})
+
+		if got, want := f.layout("home"), []string{"Services: 1 2 3", "Manual: 50"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("layout = %v, want %v", got, want)
 		}
 	})
+
+	t.Run("monitor added in the UI survives an attach", func(t *testing.T) {
+		f := newFakeKuma()
+		f.addPage("home", groupOf("Services", 1))
+		m := newPages(f, "home", "")
+		m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{})
+		f.editInUI("home", func(p *statuspage.StatusPage) {
+			p.PublicGroupList[0].MonitorList = append(p.PublicGroupList[0].MonitorList, statuspage.PublicMonitor{ID: 50})
+		})
+
+		m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{"mesh.kuma.group": "Other"})
+
+		if got, want := f.layout("home"), []string{"Services: 1 2 50", "Other: 3"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("layout = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("domain bound in the UI survives an attach", func(t *testing.T) {
+		f := newFakeKuma()
+		f.addPage("home", groupOf("Services", 1))
+		m := newPages(f, "home", "")
+		m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{})
+		f.editInUI("home", func(p *statuspage.StatusPage) {
+			p.DomainNameList = append(p.DomainNameList, "manual.example.com")
+		})
+
+		m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{})
+
+		if got, want := f.domains("home"), []string{"manual.example.com"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("domains = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("binding a domain keeps monitors another instance attached since", func(t *testing.T) {
+		f := newFakeKuma()
+		f.addPage("home", groupOf("Services", 1))
+		server := newPages(f, "home", "")
+		client := newPages(f, "", "")
+		if err := client.SyncState(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		server.ProcessStatusPages(ctx, 7, "svc", nil, map[string]string{})
+		if err := client.BindDomain(ctx, "home", "status.example.com"); err != nil {
+			t.Fatal(err)
+		}
+
+		if got, want := f.layout("home"), []string{"Services: 1 7"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("layout = %v, want %v", got, want)
+		}
+	})
+}
+
+// The coordinator's queue and the watcher's domain binding update pages from separate
+// goroutines. Without serialization one save overwrites the other; run with -race too.
+func TestStatusPageConcurrentUpdatesAreNotLost(t *testing.T) {
+	f := newFakeKuma()
+	f.addPage("home")
+	m := newPages(f, "home", "")
+	ctx := context.Background()
+
+	const n = 20
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { // coordinator processQueue
+		defer wg.Done()
+		for i := range n {
+			m.ProcessStatusPages(ctx, int64(i+1), "svc", nil, map[string]string{})
+		}
+	}()
+	go func() { // watcher: sync + domain binding
+		defer wg.Done()
+		for i := range n {
+			_ = m.SyncState(ctx)
+			_ = m.BindDomain(ctx, "home", fmt.Sprintf("d%d.example.com", i))
+		}
+	}()
+	wg.Wait()
+
+	if got := f.layout("home"); len(got) != 1 || len(strings.Fields(got[0])) != n+1 {
+		t.Errorf("layout = %v, want one group with all %d monitors", got, n)
+	}
+	if got := f.domains("home"); len(got) != n {
+		t.Errorf("domains = %v, want all %d", got, n)
+	}
 }

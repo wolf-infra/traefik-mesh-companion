@@ -2,25 +2,25 @@ package kuma
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/breml/go-uptime-kuma-client/statuspage"
 )
 
 type StatusPageManager struct {
-	client          kumaAPI
-	cfg             *Config
-	pageGroupsCache map[string][]statuspage.PublicGroup
+	client kumaAPI
+	cfg    *Config
+	// mu serializes page updates: the coordinator and the watcher both update pages, and
+	// Kuma's save replaces the whole page, so concurrent read-modify-saves overwrite each other.
+	mu sync.Mutex
 }
 
 func NewStatusPageManager(client kumaAPI, cfg *Config) *StatusPageManager {
-	return &StatusPageManager{
-		client:          client,
-		cfg:             cfg,
-		pageGroupsCache: make(map[string][]statuspage.PublicGroup),
-	}
+	return &StatusPageManager{client: client, cfg: cfg}
 }
 
 // ProcessStatusPages handles the "Clean URL" logic and monitor attachment
@@ -29,48 +29,23 @@ func (m *StatusPageManager) ProcessStatusPages(ctx context.Context, monitorID in
 		return
 	}
 
-	pagesToAttach := m.getPagesFromLabels(labels)
-	for pageSlug, targetGroupName := range pagesToAttach {
-		page, err := m.ensurePage(ctx, pageSlug)
-		if err != nil || page == nil {
-			continue
+	for pageSlug, targetGroupName := range m.getPagesFromLabels(labels) {
+		err := m.updatePage(ctx, pageSlug, func(page *statuspage.StatusPage) bool {
+			return attachToGroup(page, monitorID, targetGroupName)
+		})
+		if err != nil {
+			slog.Error("Failed to update status page layout", "page", pageSlug, "error", err)
 		}
-
-		m.attachToGroup(ctx, page, monitorID, monitorName, targetGroupName)
 	}
 }
 
-// SyncState populates the local cache and enforces global domain mapping
+// SyncState enforces the global status page's domain mapping
 func (m *StatusPageManager) SyncState(ctx context.Context) error {
-	slog.Info("Syncing status page groups from Uptime Kuma...")
-
-	pages, err := m.client.GetStatusPages(ctx)
-	if err != nil {
-		return err
+	slug, domain := m.cfg.GlobalStatusPageSlug, m.cfg.GlobalStatusPageDomain
+	if slug == "" || slug == "none" || domain == "" {
+		return nil
 	}
-
-	for _, p := range pages {
-		fullPage, err := m.client.GetStatusPage(ctx, p.Slug)
-		if err != nil {
-			continue
-		}
-
-		// Hydrate the cache (GetStatusPage never returns groups: read them separately)
-		groups, err := m.client.GetStatusPageGroups(ctx, p.Slug)
-		if err != nil {
-			slog.Warn("Could not read status page groups", "slug", p.Slug, "error", err)
-		} else {
-			m.pageGroupsCache[p.Slug] = groups
-		}
-
-		// Enforce domain mapping using the HYDRATED page object
-		if p.Slug == m.cfg.GlobalStatusPageSlug && m.cfg.GlobalStatusPageDomain != "" {
-			m.ensureDomainMapping(ctx, fullPage, m.cfg.GlobalStatusPageDomain)
-		}
-	}
-
-	slog.Info("Status page cache synchronized", "pages", len(m.pageGroupsCache))
-	return nil
+	return m.BindDomain(ctx, slug, domain)
 }
 
 func (m *StatusPageManager) ensurePage(ctx context.Context, slug string) (*statuspage.StatusPage, error) {
@@ -86,47 +61,49 @@ func (m *StatusPageManager) ensurePage(ctx context.Context, slug string) (*statu
 	return page, nil
 }
 
-func (m *StatusPageManager) ensureDomainMapping(ctx context.Context, page *statuspage.StatusPage, host string) {
-	// Safety: Strip protocol if user accidentally included it in env
-	cleanHost := strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+// updatePage creates the page if missing, applies edit to its current state in Kuma and saves
+// it if edit reports a change. Saving replaces the whole page (Kuma deletes every group not in
+// the list), so the page and its groups are read fresh, under m.mu, right before each save.
+func (m *StatusPageManager) updatePage(ctx context.Context, slug string, edit func(*statuspage.StatusPage) bool) error {
 
-	// Check if domain is already in the list to avoid duplicate API calls
-	if !slices.Contains(page.DomainNameList, cleanHost) {
-		slog.Info("Enforcing domain mapping", "slug", page.Slug, "domain", cleanHost)
-		page.DomainNameList = append(page.DomainNameList, cleanHost)
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-		// Saving replaces every group: send the current ones, or don't save at all.
-		groups, err := m.groups(ctx, page.Slug)
-		if err != nil {
-			slog.Error("Not mapping domain: current groups unknown, saving would wipe them", "slug", page.Slug, "error", err)
-			return
-		}
-		page.PublicGroupList = groups
-
-		if _, err := m.client.SaveStatusPage(ctx, page); err != nil {
-			slog.Error("Failed to map domain", "error", err)
-		}
-	}
-}
-
-// BindDomain acts as a public wrapper to safely attach domains to a specific status page
-func (m *StatusPageManager) BindDomain(ctx context.Context, slug string, domain string) error {
 	page, err := m.ensurePage(ctx, slug)
-	if err != nil || page == nil {
+	if err != nil {
 		return err
 	}
-	m.ensureDomainMapping(ctx, page, domain)
-	return nil
-}
-
-func (m *StatusPageManager) attachToGroup(ctx context.Context, page *statuspage.StatusPage, monitorID int64, monitorName, groupName string) {
-	groups, err := m.groups(ctx, page.Slug)
+	// GetStatusPage never returns groups: read them separately, or don't save at all.
+	groups, err := m.client.GetStatusPageGroups(ctx, slug)
 	if err != nil {
-		slog.Error("Not updating status page: current groups unknown, saving would wipe them", "slug", page.Slug, "error", err)
-		return
+		return fmt.Errorf("current groups unknown, saving would wipe them: %w", err)
 	}
 	page.PublicGroupList = groups
 
+	if !edit(page) {
+		return nil
+	}
+	_, err = m.client.SaveStatusPage(ctx, page)
+	return err
+}
+
+// BindDomain attaches a domain to a status page, creating the page if missing
+func (m *StatusPageManager) BindDomain(ctx context.Context, slug string, domain string) error {
+	// Safety: Strip protocol if user accidentally included it in env
+	cleanHost := strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://")
+
+	return m.updatePage(ctx, slug, func(page *statuspage.StatusPage) bool {
+		if slices.Contains(page.DomainNameList, cleanHost) {
+			return false
+		}
+		slog.Info("Enforcing domain mapping", "slug", slug, "domain", cleanHost)
+		page.DomainNameList = append(page.DomainNameList, cleanHost)
+		return true
+	})
+}
+
+// attachToGroup moves the monitor into groupName on the page, reporting whether it changed.
+func attachToGroup(page *statuspage.StatusPage, monitorID int64, groupName string) bool {
 	changed := false
 	targetIdx := -1
 
@@ -173,14 +150,7 @@ func (m *StatusPageManager) attachToGroup(ctx context.Context, page *statuspage.
 		changed = true
 	}
 
-	if changed {
-		updated, err := m.client.SaveStatusPage(ctx, page)
-		if err != nil {
-			slog.Error("Failed to update status page layout", "page", page.Slug, "error", err)
-		} else {
-			m.pageGroupsCache[page.Slug] = updated
-		}
-	}
+	return changed
 }
 
 func (m *StatusPageManager) getPagesFromLabels(labels map[string]string) map[string]string {
@@ -219,28 +189,4 @@ func (m *StatusPageManager) getPagesFromLabels(labels map[string]string) map[str
 		}
 	}
 	return pages
-}
-
-// cloneGroups deep-copies groups and their monitor lists.
-func cloneGroups(groups []statuspage.PublicGroup) []statuspage.PublicGroup {
-	out := make([]statuspage.PublicGroup, len(groups))
-	for i, g := range groups {
-		g.MonitorList = slices.Clone(g.MonitorList)
-		out[i] = g
-	}
-	return out
-}
-
-// groups returns a copy of a page's current groups, from the cache or from Kuma. Callers edit
-// the copy: editing the cache in place would mark a change as done even if the save fails.
-func (m *StatusPageManager) groups(ctx context.Context, slug string) ([]statuspage.PublicGroup, error) {
-	if cached, ok := m.pageGroupsCache[slug]; ok {
-		return cloneGroups(cached), nil
-	}
-	groups, err := m.client.GetStatusPageGroups(ctx, slug)
-	if err != nil {
-		return nil, err
-	}
-	m.pageGroupsCache[slug] = groups
-	return cloneGroups(groups), nil
 }

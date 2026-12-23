@@ -225,12 +225,11 @@ func TestSyncState(t *testing.T) {
 		}
 	})
 
-	t.Run("loads monitors, tags, pages and seeds attached tags", func(t *testing.T) {
+	t.Run("loads monitors and tags and seeds attached tags", func(t *testing.T) {
 		f := newFakeKuma()
 		f.tags["roma"] = tagOf(7, "roma")
 		web := f.addMonitor("web (web)", "https://web.example.com", 7)
 		f.addMonitor("no url", "")
-		f.addPage("home", groupOf("Services", web))
 		c := connectedClient(t, f, baseConfig(), false)
 
 		if err := c.SyncState(); err != nil {
@@ -244,9 +243,6 @@ func TestSyncState(t *testing.T) {
 		}
 		if c.tagManager.tagsCache["roma"] != 7 {
 			t.Errorf("tag cache = %v", c.tagManager.tagsCache)
-		}
-		if len(c.statusManager.pageGroupsCache["home"]) != 1 {
-			t.Errorf("page cache = %v", c.statusManager.pageGroupsCache)
 		}
 		if !c.synced {
 			t.Error("synced not set")
