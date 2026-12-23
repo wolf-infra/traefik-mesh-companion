@@ -12,7 +12,6 @@ package cloudflare
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"reflect"
 	"strings"
@@ -48,14 +47,7 @@ func TestContractCloudflareLive(t *testing.T) {
 	if token == "" || zone == "" {
 		t.Skip("CF_TEST_TOKEN / CF_TEST_ZONE not set (see issue #71)")
 	}
-	c := &Client{
-		cfCfg:       &Config{Token: token, Target: "example.com"},
-		pipelineCfg: &config.Pipeline{},
-		exec:        core.NewExecutor(false),
-		http:        &http.Client{Timeout: 30 * time.Second},
-		baseURL:     apiURL,
-		zoneMap:     map[string]string{},
-	}
+	c := newClient(&Config{Token: token, Target: "example.com"}, &config.Pipeline{}, core.NewExecutor(false))
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -84,9 +76,12 @@ func TestContractCloudflareLive(t *testing.T) {
 		}
 		return out
 	}
-	purge := func() {
-		for _, r := range ours() {
-			_ = c.deleteRecord(ctx, zoneID, r.ID)
+	purge := func() { // best effort: a failed list or delete must not fail the run
+		recs, _ := c.listRecords(ctx, zoneID)
+		for _, r := range recs {
+			if strings.HasPrefix(r.Name, "tmc-ci-") {
+				_ = c.deleteRecord(ctx, zoneID, r.ID)
+			}
 		}
 	}
 	purge() // leftovers from a crashed run

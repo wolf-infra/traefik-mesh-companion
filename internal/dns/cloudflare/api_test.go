@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // seen is the last request a rawServer received.
@@ -41,7 +42,8 @@ func TestCall(t *testing.T) {
 		{"success", 200, `{"success":true,"result":[{"id":"z1","name":"a.com"}],"result_info":{"page":1,"total_pages":1}}`, ""},
 		{"HTTP error with Cloudflare messages", 403, `{"success":false,"errors":[{"code":9109,"message":"Invalid access token"}]}`, "HTTP 403: 9109 Invalid access token"},
 		{"200 but success=false", 200, `{"success":false,"errors":[{"code":1000,"message":"nope"},{"code":1001,"message":"also"}]}`, "1000 nope; 1001 also"},
-		{"not JSON (proxy error page)", 502, `<html>Bad Gateway</html>`, "HTTP 502, unreadable response"},
+		{"not JSON (proxy error page)", 502, `<html>Bad Gateway</html>`, `HTTP 502, unreadable response "<html>Bad Gateway</html>"`},
+		{"error without details shows the body", 404, `{}`, `HTTP 404: no error details, body "{}"`},
 		{"result of the wrong shape", 200, `{"success":true,"result":"oops"}`, "decoding result"},
 	}
 	for _, tc := range tests {
@@ -104,4 +106,70 @@ func TestListAllStopsOnAnEmptyPage(t *testing.T) {
 	if err != nil || len(zones) != 0 {
 		t.Errorf("listZones() = %v, %v", zones, err)
 	}
+}
+
+func TestCallAcceptsADeleteWithoutSuccess(t *testing.T) {
+	// Cloudflare's spec: a successful delete returns only {"result":{"id":...}}.
+	c, _ := rawServer(t, 200, `{"result":{"id":"r1"}}`)
+	if err := c.deleteRecord(context.Background(), "z1", "r1"); err != nil {
+		t.Errorf("deleteRecord() = %v", err)
+	}
+}
+
+// flakyServer fails the first fails requests with status, then succeeds. It counts requests.
+func flakyServer(t *testing.T, status, fails int) (*Client, *int) {
+	t.Helper()
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n++
+		if n <= fails {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000,"message":"try again"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return &Client{cfCfg: &Config{Token: testToken}, http: srv.Client(), baseURL: srv.URL}, &n
+}
+
+func TestCallRetries(t *testing.T) {
+	tests := []struct {
+		name         string
+		method       string
+		status       int
+		fails        int
+		wantErr      bool
+		wantRequests int
+	}{
+		{"5xx then success", http.MethodGet, 502, 2, false, 3},
+		{"429 then success", http.MethodGet, 429, 1, false, 2},
+		{"gives up after maxAttempts", http.MethodGet, 503, 99, true, maxAttempts},
+		{"4xx is not retried", http.MethodGet, 400, 99, true, 1},
+		{"POST is retried on 429", http.MethodPost, 429, 1, false, 2},
+		{"POST is not retried on 5xx (the record may exist)", http.MethodPost, 502, 99, true, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, n := flakyServer(t, tc.status, tc.fails)
+			var body *dnsRecord
+			if tc.method == http.MethodPost {
+				body = &dnsRecord{}
+			}
+			_, err := c.call(context.Background(), tc.method, "/x", nil, body, nil)
+			if (err != nil) != tc.wantErr || *n != tc.wantRequests {
+				t.Errorf("err = %v, requests = %d; want error %v, %d requests", err, *n, tc.wantErr, tc.wantRequests)
+			}
+		})
+	}
+
+	t.Run("a cancelled context stops the wait", func(t *testing.T) {
+		c, _ := flakyServer(t, 503, 99)
+		c.backoff = time.Hour
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if _, err := c.call(ctx, http.MethodGet, "/x", nil, nil, nil); err == nil {
+			t.Error("want error")
+		}
+	})
 }

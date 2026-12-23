@@ -78,12 +78,12 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
 	case len(parts) == 1 && parts[0] == "zones" && r.Method == http.MethodGet:
-		writePage(w, r, f.zones, 20)
+		writePage(w, r, f.zones, 20, 5, 50)
 	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "dns_records":
 		zoneID := parts[1]
 		switch r.Method {
 		case http.MethodGet:
-			writePage(w, r, f.records[zoneID], 100)
+			writePage(w, r, f.records[zoneID], 100, 1, 5000000)
 		case http.MethodPost:
 			var rec fakeRecord
 			_ = json.NewDecoder(r.Body).Decode(&rec)
@@ -114,7 +114,8 @@ func (f *fakeCloudflare) mutateRecord(w http.ResponseWriter, r *http.Request, zo
 			writeEnvelope(w, http.StatusOK, upd, nil)
 		case http.MethodDelete:
 			f.records[zoneID] = append(recs[:i], recs[i+1:]...)
-			writeEnvelope(w, http.StatusOK, map[string]string{"id": recordID}, nil)
+			// The spec's 200 response for a delete is only {"result":{"id":...}}: no success.
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]string{"id": recordID}})
 		}
 		return
 	}
@@ -133,16 +134,21 @@ func writeEnvelope(w http.ResponseWriter, status int, result any, info map[strin
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// writePage serves one page of items, honouring page and per_page like the real API (whose
-// default page size differs per endpoint: 20 zones, 100 DNS records).
-func writePage[T any](w http.ResponseWriter, r *http.Request, items []T, defaultPerPage int) {
+// writePage serves one page of items, honouring page and per_page like the real API: each
+// endpoint has its own default and bounds (spec: zones 20, 5-50; DNS records 100, 1-5000000),
+// and an out-of-range per_page is a 400.
+func writePage[T any](w http.ResponseWriter, r *http.Request, items []T, defaultPerPage, minPerPage, maxPerPage int) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	perPage := defaultPerPage
+	if v := r.URL.Query().Get("per_page"); v != "" {
+		perPage, _ = strconv.Atoi(v)
+		if perPage < minPerPage || perPage > maxPerPage {
+			writeEnvelope(w, http.StatusBadRequest, nil, nil)
+			return
+		}
+	}
 	if page < 1 {
 		page = 1
-	}
-	if perPage < 1 {
-		perPage = defaultPerPage
 	}
 	start := min((page-1)*perPage, len(items))
 	end := min(start+perPage, len(items))

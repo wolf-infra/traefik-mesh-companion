@@ -24,7 +24,8 @@ type Client struct {
 	exec        *core.Executor
 
 	http    *http.Client
-	baseURL string // apiURL; tests point it at a fake API
+	baseURL string        // apiURL; tests point it at a fake API
+	backoff time.Duration // first retry wait; zero in tests
 	zoneMap map[string]string
 
 	lastHosts   map[string]bool
@@ -39,12 +40,18 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
 		return nil
 	}
 
+	return newClient(cfCfg, pipelineCfg, exec)
+}
+
+// newClient builds a Client for the real API. The live contract test uses it too.
+func newClient(cfCfg *Config, pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
 	return &Client{
 		cfCfg:       cfCfg,
 		pipelineCfg: pipelineCfg,
 		exec:        exec,
 		http:        &http.Client{Timeout: 30 * time.Second},
 		baseURL:     apiURL,
+		backoff:     time.Second,
 		zoneMap:     make(map[string]string),
 	}
 }
