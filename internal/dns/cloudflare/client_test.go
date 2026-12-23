@@ -166,6 +166,28 @@ func TestSync(t *testing.T) {
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
 		{
+			name:   "a correct A record next to a manual AAAA is left alone",
+			zones:  []fakeZone{zoneExample},
+			target: "203.0.113.10",
+			existing: map[string][]fakeRecord{"z1": {
+				{ID: "aaaa", Type: "AAAA", Name: "app.example.com", Content: "2001:db8::1"},
+				{ID: "a", Type: "A", Name: "app.example.com", Content: "203.0.113.10"},
+			}},
+			active:    hosts("app.example.com"),
+			wantState: []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)"},
+			wantReads: []string{"GET /zones/z1/dns_records"},
+		},
+		{
+			name:       "a manual AAAA is never turned into the A record",
+			zones:      []fakeZone{zoneExample},
+			target:     "203.0.113.10",
+			existing:   map[string][]fakeRecord{"z1": {{ID: "aaaa", Type: "AAAA", Name: "app.example.com", Content: "2001:db8::1"}}},
+			active:     hosts("app.example.com"),
+			wantState:  []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)+proxy"},
+			wantWrites: []string{"POST /zones/z1/dns_records"},
+			wantReads:  []string{"GET /zones/z1/dns_records"},
+		},
+		{
 			name:      "leaves a correct record alone, even if proxying was turned off by hand",
 			zones:     []fakeZone{zoneExample},
 			existing:  map[string][]fakeRecord{"z1": {cname("r1", "app.example.com", tunnel)}},

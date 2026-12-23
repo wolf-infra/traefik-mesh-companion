@@ -125,17 +125,24 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 
 	var errs []error
 	for host := range activeHosts {
-		exists := false
+		correct, stale := false, ""
 		for _, rec := range currentRecords {
-			if rec.Name == host && provider.IsAddressRecord(rec.Type) {
-				exists = true
-				if rec.Content != targetIP || rec.Type != "A" {
-					errs = append(errs, c.upsertRecord(http.MethodPut, rec.ID, host, targetIP, zoneID))
-				}
+			if rec.Name != host {
+				continue
+			}
+			if rec.Type == "A" && rec.Content == targetIP {
+				correct = true
 				break
 			}
+			if stale == "" && provider.CanBecome(rec.Type, "A") {
+				stale = rec.ID
+			}
 		}
-		if !exists {
+		switch {
+		case correct:
+		case stale != "":
+			errs = append(errs, c.upsertRecord(http.MethodPut, stale, host, targetIP, zoneID))
+		default:
 			errs = append(errs, c.upsertRecord(http.MethodPost, "", host, targetIP, zoneID))
 		}
 	}

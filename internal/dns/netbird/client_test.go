@@ -165,6 +165,26 @@ func TestSync(t *testing.T) {
 			wantReads:  []string{"GET /dns/zones/z1/records"},
 		},
 		{
+			name:  "a correct A record next to a manual AAAA is left alone",
+			zones: []Zone{zoneExample},
+			existing: map[string][]Record{"z1": {
+				{ID: "aaaa", Name: "app.example.com", Type: "AAAA", Content: "fd00::1"},
+				{ID: "a", Name: "app.example.com", Type: "A", Content: "10.0.0.1"},
+			}},
+			active:    hosts("app.example.com"),
+			wantState: []string{"z1/app.example.com=10.0.0.1(A)", "z1/app.example.com=fd00::1(AAAA)"},
+			wantReads: []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:       "a manual AAAA is never turned into the A record",
+			zones:      []Zone{zoneExample},
+			existing:   map[string][]Record{"z1": {{ID: "aaaa", Name: "app.example.com", Type: "AAAA", Content: "fd00::1"}}},
+			active:     hosts("app.example.com"),
+			wantState:  []string{"z1/app.example.com=10.0.0.1(A)", "z1/app.example.com=fd00::1(AAAA)"},
+			wantWrites: []string{"POST /dns/zones/z1/records"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
 			name:      "ignored host in its own zone still gets that zone read",
 			zones:     []Zone{zoneExample, zoneOther},
 			ignored:   hosts("keep.other.org"),

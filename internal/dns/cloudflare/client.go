@@ -140,20 +140,27 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 
 	var errs []error
 	for host := range activeHosts {
-		exists := false
+		correct, stale := false, ""
 		for _, rec := range records {
-			if rec.Name == host && provider.IsAddressRecord(rec.Type) {
-				exists = true
-				if rec.Content != target || rec.Type != recordType {
-					errs = append(errs, c.exec.Run("update Cloudflare record", func() error {
-						return c.editRecord(ctx, zoneID, rec.ID, desired(recordType, host, target))
-					}, "host", host, "target", target))
-				}
+			if rec.Name != host {
+				continue
+			}
+			if rec.Type == recordType && rec.Content == target {
+				correct = true
 				break
+			}
+			if stale == "" && provider.CanBecome(rec.Type, recordType) {
+				stale = rec.ID
 			}
 		}
 
-		if !exists {
+		switch {
+		case correct:
+		case stale != "":
+			errs = append(errs, c.exec.Run("update Cloudflare record", func() error {
+				return c.editRecord(ctx, zoneID, stale, desired(recordType, host, target))
+			}, "host", host, "target", target))
+		default:
 			errs = append(errs, c.exec.Run("create Cloudflare record", func() error {
 				return c.createRecord(ctx, zoneID, desired(recordType, host, target))
 			}, "host", host, "target", target))
