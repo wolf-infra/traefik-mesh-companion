@@ -9,6 +9,8 @@ type Config struct {
 	BridgeURL  string
 	APIKey     string
 	AutoEnable bool
+	// Owner marks the endpoints this instance manages; instances sharing a bridge need distinct values.
+	Owner string
 }
 
 func LoadConfig() *Config {
@@ -19,14 +21,20 @@ func LoadConfig() *Config {
 		"bridge_url", url,
 		"api_key_length", len(apiKey),
 		"auto_enable", os.Getenv("GATUS_AUTO_ENABLE"),
+		"owner", os.Getenv("GATUS_OWNER"),
 	)
 
 	if url == "" {
 		return nil
 	}
+	owner := os.Getenv("GATUS_OWNER")
+	if owner == "" {
+		owner = "traefik-mesh-companion"
+	}
 	return &Config{
 		BridgeURL:  url,
 		APIKey:     apiKey,
 		AutoEnable: os.Getenv("GATUS_AUTO_ENABLE") == "true",
+		Owner:      owner,
 	}
 }

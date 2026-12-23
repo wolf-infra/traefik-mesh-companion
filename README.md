@@ -174,6 +174,16 @@ These environment variables define the Global Defaults enforced across the mesh 
 | `KUMA_DEFAULT_TAGS` | - | Comma-separated list of tags to inject into every monitor created by this node (e.g., `roma`, `prod:red`). |
 | `KUMA_DEFAULT_INTERVAL` | `60` | Global check interval in seconds. |
 
+#### Gatus (via gatus-api-bridge)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `MONITOR_PROVIDER` | - | Set to `gatus` to enable the provider. |
+| `GATUS_BRIDGE_URL` | - | The base URL of your gatus-api-bridge. |
+| `GATUS_API_KEY` | - | Bearer token for the bridge. |
+| `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
+| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone. Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
+
 ---
 
 ## 🏷️ Manual Overrides & Labels

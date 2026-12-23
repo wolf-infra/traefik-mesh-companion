@@ -11,7 +11,10 @@ import (
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 )
 
-const testKey = "bridge-key"
+const (
+	testKey   = "bridge-key"
+	testOwner = "tmc"
+)
 
 // fakeBridge mimics gatus-api-bridge: POST never overwrites (an existing name/group returns 200
 // unchanged), DELETE of an unknown endpoint returns 404, and Body/Client/UI are not stored.
@@ -109,9 +112,14 @@ func (f *fakeBridge) takeCalls() []string {
 
 func newTestClient(srv *httptest.Server, autoEnable, dryRun bool) *Client {
 	return &Client{
-		cfg:     &Config{BridgeURL: srv.URL, APIKey: testKey, AutoEnable: autoEnable},
+		cfg:     &Config{BridgeURL: srv.URL, APIKey: testKey, AutoEnable: autoEnable, Owner: testOwner},
 		exec:    core.NewExecutor(dryRun),
 		http:    srv.Client(),
 		tracked: map[endpointKey]GatusEndpoint{},
 	}
+}
+
+// mine marks ep as owned by clients from newTestClient.
+func mine(ep GatusEndpoint) GatusEndpoint {
+	return (&Client{cfg: &Config{Owner: testOwner}}).owned(ep)
 }
