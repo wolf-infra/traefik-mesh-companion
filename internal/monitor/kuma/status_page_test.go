@@ -332,3 +332,56 @@ func TestProcessStatusPages(t *testing.T) {
 		}
 	})
 }
+
+func TestUnknownGroupsAreNeverWiped(t *testing.T) {
+	// If the current groups cannot be read, saving would replace them with only ours.
+	t.Run("attaching a monitor", func(t *testing.T) {
+		f := newFakeKuma()
+		f.addPage("home", groupOf("Existing", 1))
+		f.fail["GetStatusPageGroups"] = errInjected
+		m := newPages(f, "home", "")
+		m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil)
+		if f.countCalls("SaveStatusPage") != 0 {
+			t.Error("saved a page whose groups were unknown")
+		}
+		if got := f.layout("home"); !reflect.DeepEqual(got, []string{"Existing: 1"}) {
+			t.Errorf("layout = %v", got)
+		}
+	})
+	t.Run("mapping a domain", func(t *testing.T) {
+		f := newFakeKuma()
+		f.addPage("home", groupOf("Existing", 1))
+		f.fail["GetStatusPageGroups"] = errInjected
+		if err := newPages(f, "", "").BindDomain(context.Background(), "home", "status.example.com"); err != nil {
+			t.Fatal(err)
+		}
+		if f.countCalls("SaveStatusPage") != 0 {
+			t.Error("saved a page whose groups were unknown")
+		}
+	})
+	t.Run("sync state skips the cache for unreadable groups", func(t *testing.T) {
+		f := newFakeKuma()
+		f.addPage("home", groupOf("Existing", 1))
+		f.fail["GetStatusPageGroups"] = errInjected
+		m := newPages(f, "", "")
+		if err := m.SyncState(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, cached := m.pageGroupsCache["home"]; cached {
+			t.Error("unreadable groups must not be cached as empty")
+		}
+	})
+	t.Run("groups are read once, then served from the cache", func(t *testing.T) {
+		f := newFakeKuma()
+		f.addPage("home", groupOf("Existing", 1))
+		m := newPages(f, "home", "")
+		m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil)
+		m.ProcessStatusPages(context.Background(), 6, "mon", nil, nil)
+		if got := f.countCalls("GetStatusPageGroups"); got != 1 {
+			t.Errorf("GetStatusPageGroups calls = %d, want 1", got)
+		}
+		if got, want := f.layout("home"), []string{"Existing: 1", "Services: 5 6"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("layout = %v, want %v", got, want)
+		}
+	})
+}

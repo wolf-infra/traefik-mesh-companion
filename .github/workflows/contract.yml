@@ -1,0 +1,88 @@
+name: Contract tests
+
+# Checks that the real provider APIs still behave the way TMC's fakes assume.
+# Spec: published OpenAPI specs (no account). Services: Uptime Kuma and gatus-api-bridge
+# containers. Live: real accounts, only when the `contract` environment has secrets (#71).
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spec:
+    name: Provider specs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test -tags contract -count=1 -v -run 'Contract.*Spec|TestHelpers' ./internal/contracttest/ ./internal/dns/...
+
+  services:
+    name: Uptime Kuma and gatus-api-bridge
+    runs-on: ubuntu-latest
+    services:
+      kuma:
+        image: louislam/uptime-kuma:2
+        ports: ["3001:3001"]
+      bridge:
+        image: ghcr.io/wolf-infra/gatus-api-bridge:latest
+        env:
+          API_KEY: tmc-ci
+          GATUS_CONFIG_PATH: /tmp/config.yaml
+        ports: ["8090:8080"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Wait for Uptime Kuma
+        run: timeout 120 bash -c 'until curl -sf -o /dev/null http://127.0.0.1:3001/; do sleep 2; done'
+      - run: go test -tags contract -count=1 -v -run 'ContractKuma|ContractGatus' ./internal/monitor/...
+        env:
+          CONTRACT_KUMA_URL: http://127.0.0.1:3001
+          CONTRACT_GATUS_BRIDGE_URL: http://127.0.0.1:8090
+          CONTRACT_GATUS_API_KEY: tmc-ci
+
+  live:
+    name: Live provider accounts
+    runs-on: ubuntu-latest
+    environment: contract
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test -tags contract -count=1 -v -run 'Contract.*Live' ./internal/dns/...
+        env:
+          CF_TEST_TOKEN: ${{ secrets.CF_TEST_TOKEN }}
+          CF_TEST_ZONE: ${{ secrets.CF_TEST_ZONE }}
+          NETBIRD_TEST_TOKEN: ${{ secrets.NETBIRD_TEST_TOKEN }}
+          NETBIRD_TEST_ZONE: ${{ secrets.NETBIRD_TEST_ZONE }}
+
+  report:
+    name: Report failures
+    needs: [spec, services, live]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Contract tests failing"
+          existing=$(gh issue list --state open --label contract-tests --search "\"$title\" in:title" --json number --jq '.[0].number')
+          body="The weekly contract run failed: $RUN_URL. A provider API, spec or container image may have changed in a way TMC's fakes do not reflect."
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --label contract-tests --body "$body"
+          fi
