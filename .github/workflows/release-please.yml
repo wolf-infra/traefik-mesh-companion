@@ -10,6 +10,8 @@ permissions:
 jobs:
   release-please:
     runs-on: ubuntu-latest
+    # The bot can bypass the main ruleset, so its key lives in an environment only main can use.
+    environment: release
     steps:
       # The bot token (not GITHUB_TOKEN) is required: tags pushed with GITHUB_TOKEN
       # do not trigger other workflows, so docker-publish would never run on release.
@@ -19,6 +21,9 @@ jobs:
         with:
           client-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          # Only what release-please needs: push the release commit and tag, open the release PR.
+          permission-contents: write
+          permission-pull-requests: write
 
       - uses: googleapis/release-please-action@v4
         with:
