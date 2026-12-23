@@ -8,6 +8,8 @@ on:
 
 jobs:
   call-docker-publish:
+    # A manual run only publishes from main or a release tag, never from a branch.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: read
       packages: write
