@@ -189,7 +189,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 		}
 	case "kuma":
 		slog.Debug("Booting Uptime Kuma Provider...")
-		if err := kuma.CheckAutosetup(); err != nil {
+		if err := kuma.CheckConfig(); err != nil {
 			return nil, fmt.Errorf("kuma: %w", err)
 		}
 		if k := kuma.New(exec); k != nil {
