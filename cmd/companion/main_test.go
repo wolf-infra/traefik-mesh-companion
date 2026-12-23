@@ -336,7 +336,7 @@ func TestRunWaitsForAnInFlightSync(t *testing.T) {
 
 	setEnv(t, map[string]string{
 		"DRY_RUN": "true", "LOG_LEVEL": "error", "SYNC_INTERVAL": "1h", "INTERNAL_CLEANUP": "true",
-		"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": netbird.URL,
+		"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": netbird.URL,
 	})
 	t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(docker.URL, "http://"))
 
