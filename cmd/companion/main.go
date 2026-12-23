@@ -112,7 +112,11 @@ func run(ctx context.Context, args []string, healthAddr string) int {
 			slog.Error("Health server crashed", "error", err)
 		}
 	}()
-	go w.Start(ctx)
+	watcherDone := make(chan struct{})
+	go func() {
+		w.Start(ctx)
+		close(watcherDone)
+	}()
 
 	// --- Graceful Shutdown ---
 	<-ctx.Done()
@@ -125,6 +129,13 @@ func run(ctx context.Context, args []string, healthAddr string) int {
 	defer cancel()
 	if err := healthServer.Stop(shutdownCtx); err != nil {
 		slog.Error("Failed to stop health server cleanly", "error", err)
+	}
+
+	// Let an in-flight sync finish, so exiting does not cut a provider write in half.
+	select {
+	case <-watcherDone:
+	case <-shutdownCtx.Done():
+		slog.Warn("In-flight sync still running at the shutdown timeout, exiting anyway")
 	}
 	return 0
 }
