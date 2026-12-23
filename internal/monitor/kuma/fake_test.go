@@ -345,7 +345,7 @@ func connectedClient(t *testing.T, f *fakeKuma, cfg *Config, dryRun bool) *Clien
 		tagManager:    NewTagManager(f, cfg),
 		tracked:       map[string]int64{},
 	}
-	c.coordinator = &Coordinator{cfg: cfg, statusManager: c.statusPages, lost: c.connectionLost, attachQueue: make(chan AttachPayload, 100)}
+	c.coordinator = &Coordinator{cfg: cfg, statusManager: c.statusPages, lost: c.connectionLost, attachQueue: make(chan AttachPayload, 100), queued: map[int64]AttachPayload{}}
 	return c
 }
 

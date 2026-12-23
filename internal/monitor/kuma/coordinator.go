@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"sync"
 	"time"
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
@@ -28,8 +30,14 @@ type Coordinator struct {
 	statusManager func() *StatusPageManager // the current connection's, nil while disconnected
 	lost          func()                    // reports a dropped connection
 	attachQueue   chan AttachPayload
-	settle        time.Duration // pause between updates so Kuma's database settles
+	settle        time.Duration // pause after a change so Kuma's database settles
 	http          *http.Client
+
+	// queued holds the last request accepted per monitor, queued or applied. Every cycle
+	// re-sends every monitor's request: an unchanged one is skipped, so it neither fills the
+	// queue for the monitors behind it nor costs a pass. A failed one is forgotten, so retried.
+	mu     sync.Mutex
+	queued map[int64]AttachPayload
 }
 
 func NewCoordinator(cfg *Config, sm func() *StatusPageManager, lost func()) *Coordinator {
@@ -38,6 +46,7 @@ func NewCoordinator(cfg *Config, sm func() *StatusPageManager, lost func()) *Coo
 		statusManager: sm,
 		lost:          lost,
 		attachQueue:   make(chan AttachPayload, 100),
+		queued:        make(map[int64]AttachPayload),
 		settle:        500 * time.Millisecond,
 		http:          &http.Client{Timeout: 5 * time.Second},
 	}
@@ -66,28 +75,47 @@ func (c *Coordinator) processQueue() {
 	}
 }
 
-// process applies one attach request to the current connection, then lets Kuma settle.
+// process applies one attach request to the current connection, letting Kuma settle after a
+// change.
 func (c *Coordinator) process(payload AttachPayload) {
 	slog.Debug("Coordinator processing queued attach request", "monitor", payload.MonitorName)
 	sm := c.statusManager()
 	if sm == nil {
 		slog.Debug("Not connected to Uptime Kuma, dropping attach request until next cycle", "monitor", payload.MonitorName)
+		c.forget(payload.MonitorID)
 		return
 	}
-	if err := sm.ProcessStatusPages(context.Background(), payload.MonitorID, payload.MonitorName, payload.Hosts, payload.Labels); err != nil {
+	changed, err := sm.ProcessStatusPages(context.Background(), payload.MonitorID, payload.MonitorName, payload.Hosts, payload.Labels)
+	if err != nil {
 		slog.Error("Failed to update status pages", "monitor", payload.MonitorName, "error", err)
+		c.forget(payload.MonitorID)
 		if errors.Is(err, kumaClient.ErrConnectionLost) {
 			c.lost()
 		}
 	}
-	time.Sleep(c.settle)
+	if changed {
+		time.Sleep(c.settle)
+	}
 }
 
-// enqueue adds a request without blocking. Every sync cycle re-sends its requests, so one
-// dropped while the queue is full is retried on the next cycle.
+func (c *Coordinator) forget(monitorID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.queued, monitorID)
+}
+
+// enqueue adds a request without blocking, unless the same one was already accepted. Every
+// sync cycle re-sends its requests, so one dropped while the queue is full is retried on the
+// next cycle.
 func (c *Coordinator) enqueue(payload AttachPayload) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if last, ok := c.queued[payload.MonitorID]; ok && reflect.DeepEqual(last, payload) {
+		return true
+	}
 	select {
 	case c.attachQueue <- payload:
+		c.queued[payload.MonitorID] = payload
 		return true
 	default:
 		slog.Warn("Coordinator queue full, dropping attach request until next cycle", "monitor", payload.MonitorName)

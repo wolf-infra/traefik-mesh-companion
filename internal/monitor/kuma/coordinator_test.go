@@ -91,7 +91,7 @@ func TestHandleAttach(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := baseConfig()
 			cfg.CoordinatorToken = tc.serverToken
-			c := &Coordinator{cfg: cfg, attachQueue: make(chan AttachPayload, 1)}
+			c := &Coordinator{cfg: cfg, attachQueue: make(chan AttachPayload, 1), queued: map[int64]AttachPayload{}}
 			if tc.queueFull {
 				c.attachQueue <- AttachPayload{}
 			}
@@ -110,12 +110,54 @@ func TestHandleAttach(t *testing.T) {
 }
 
 func TestEnqueueDropsWhenFull(t *testing.T) {
-	c := &Coordinator{attachQueue: make(chan AttachPayload, 1)}
+	c := &Coordinator{attachQueue: make(chan AttachPayload, 1), queued: map[int64]AttachPayload{}}
 	if !c.enqueue(attachFor(1)) {
 		t.Fatal("first enqueue should succeed")
 	}
 	if c.enqueue(attachFor(2)) {
 		t.Error("enqueue on a full queue should drop and return false")
+	}
+}
+
+func TestEnqueueSkipsAcceptedRequests(t *testing.T) {
+	f := newFakeKuma()
+	cfg := baseConfig()
+	sm := NewStatusPageManager(f, cfg)
+	c := &Coordinator{cfg: cfg, statusManager: func() *StatusPageManager { return sm }, attachQueue: make(chan AttachPayload, 10), queued: map[int64]AttachPayload{}}
+
+	c.enqueue(attachFor(1))
+	c.enqueue(attachFor(1))
+	if len(c.attachQueue) != 1 {
+		t.Fatalf("queued = %d, want the identical request skipped", len(c.attachQueue))
+	}
+	moved := attachFor(1)
+	moved.Labels = map[string]string{"mesh.kuma.pages": "home:Other"}
+	c.enqueue(moved)
+	if len(c.attachQueue) != 2 {
+		t.Fatalf("queued = %d, want a changed request queued", len(c.attachQueue))
+	}
+
+	f.fail["AddStatusPage"] = errInjected
+	c.process(<-c.attachQueue)
+	c.enqueue(attachFor(1))
+	if len(c.attachQueue) != 2 {
+		t.Errorf("queued = %d, want a failed request accepted again", len(c.attachQueue))
+	}
+}
+
+func TestProcessSettlesOnlyAfterAChange(t *testing.T) {
+	f := newFakeKuma()
+	f.addPage("home", groupOf("Apps", 1))
+	cfg := baseConfig()
+	sm := NewStatusPageManager(f, cfg)
+	c := &Coordinator{cfg: cfg, statusManager: func() *StatusPageManager { return sm }, settle: time.Hour}
+
+	done := make(chan struct{})
+	go func() { c.process(attachFor(1)); close(done) }() // already placed: nothing to save
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("process slept after an update that changed nothing")
 	}
 }
 

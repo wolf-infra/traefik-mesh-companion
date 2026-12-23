@@ -299,7 +299,7 @@ func TestProcessStatusPages(t *testing.T) {
 		f := newFakeKuma()
 		f.fail["AddStatusPage"] = errInjected
 		m := newPages(f, "none", "")
-		if err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, map[string]string{"mesh.kuma.pages": "ops"}); !errors.Is(err, errInjected) {
+		if _, err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, map[string]string{"mesh.kuma.pages": "ops"}); !errors.Is(err, errInjected) {
 			t.Errorf("ProcessStatusPages() = %v, want %v", err, errInjected)
 		}
 		if f.countCalls("SaveStatusPage") != 0 {
@@ -313,7 +313,7 @@ func TestProcessStatusPages(t *testing.T) {
 		m := newPages(f, "home", "")
 		_ = m.SyncState(context.Background())
 		f.fail["SaveStatusPage"] = errInjected
-		if err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil); !errors.Is(err, errInjected) {
+		if _, err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil); !errors.Is(err, errInjected) {
 			t.Errorf("ProcessStatusPages() = %v, want %v", err, errInjected)
 		}
 		delete(f.fail, "SaveStatusPage")

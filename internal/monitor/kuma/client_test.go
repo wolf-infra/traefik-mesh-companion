@@ -627,3 +627,32 @@ func TestCoordinatorConnectionLostReconnects(t *testing.T) {
 		t.Error("the dead connection was not dropped")
 	}
 }
+
+// The queue holds 100 and every cycle re-sends every monitor: monitors already placed must not
+// crowd out the rest, or the same tail is dropped every cycle.
+func TestMoreThan100MonitorsAllAttached(t *testing.T) {
+	f := newFakeKuma()
+	c := connectedClient(t, f, baseConfig(), false)
+	c.synced = true
+
+	const total = 150
+	var services []core.Service
+	for i := range total {
+		name := fmt.Sprintf("s%03d", i)
+		services = append(services, enabled(name, "Host(`"+name+".example.com`)", "mesh.kuma.pages", "home:Apps"))
+	}
+	for range 3 {
+		if err := c.Process(services); err != nil {
+			t.Fatal(err)
+		}
+		drain(c) // best case: the queue is empty before the next cycle
+	}
+
+	layout := f.layout("home")
+	if len(layout) != 1 {
+		t.Fatalf("layout = %v", layout)
+	}
+	if got := len(strings.Fields(strings.TrimPrefix(layout[0], "Apps:"))); got != total {
+		t.Errorf("monitors attached after 3 cycles = %d, want %d", got, total)
+	}
+}
