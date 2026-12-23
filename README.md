@@ -15,18 +15,18 @@ The companion operates using a multi-pipeline capability architecture, allowing 
 
 1. **Internal Pipeline (DNS):** Monitors specific Traefik labels (e.g., `entrypoints=internal`) and synchronizes those hosts to a Mesh VPN provider (e.g., NetBird).
 2. **External Pipeline (DNS):** Monitors public-facing labels (e.g., `entrypoints=https`) and synchronizes those hosts to a public DNS provider (e.g., Cloudflare), supporting both standard A-records and CNAMEs for secure tunnels.
-3. **Monitoring Pipeline:** Dynamically creates, groups, and tracks HTTP monitors in Uptime Kuma based on discovered Traefik routers. 
+3. **Monitoring Pipeline:** Dynamically creates, groups, and tracks HTTP monitors in Uptime Kuma (or Gatus, through a gatus-api-bridge) based on discovered Traefik routers.
 4. **Distributed Coordinator:** Operates in a Server/Client topology to prevent API race conditions when managing Uptime Kuma UI states across multiple edge nodes simultaneously.
 
 ## Features
-* **Zero-Config Auto-Discovery Engine:** Employs a lightweight, pure-Go regular expression engine to natively parse complex Traefik routing rules (including nested `Host`, `PathPrefix`, `&&`, and `||` logic). By completely omitting Traefik's internal packages, the binary remains ultra-small and permanently immune to upstream version-breaking changes.
-* **Rock-Solid State Management:** Built on a pure-function architecture with 100% test coverage on its core logic, guaranteeing no "state amnesia" or duplicate configurations during sync intervals.
+* **Zero-Config Auto-Discovery Engine:** Employs a lightweight, pure-Go regular expression engine to natively parse complex Traefik routing rules (including nested `Host`, `PathPrefix`, `&&`, and `||` logic). By omitting Traefik's internal packages, the binary stays small and does not break when Traefik's Go internals change.
+* **Tested State Management:** Sync decisions are pure functions, and the `internal/` packages are at (or near) 100% statement coverage, including fake-API tests for every provider.
 * **Global URL Deduplication:** Smartly evaluates generated endpoints across all containers. If multiple Traefik routers resolve to the exact same URL, the companion groups them into a single Uptime Kuma monitor to prevent API spam.
 * **Dynamic Status Pages & Domain Binding:** Automatically provisions Uptime Kuma Status Pages and Groups on the fly. You can dynamically bind Traefik router domains directly to Uptime Kuma Status Pages using a single label.
 * **Smart Auto-Color Tagging:** Automatically injects UI tags (like the server hostname) into Uptime Kuma monitors, utilizing a deterministic hash (`djb2`) to assign distinct, repeatable colors across your mesh without manual configuration.
 * **Safe Orphan Cleanup:** Automatically removes stale DNS records when containers are destroyed, protected by a strict Target Lock to prevent accidental deletion of manually managed records.
 * **Traefik-Safe Overrides:** Fine-tune specific routers (custom paths like `/health`, intervals, expected status codes) using a custom `mesh.routers.*` namespace that bypasses Traefik's strict schema validator.
-* **Ultra-Low Footprint:** Compiled as a statically linked Go binary running in a distroless `scratch` container, equipped with a native Liveness probe to prevent crash-loops during temporary API outages.
+* **Ultra-Low Footprint:** Compiled as a statically linked Go binary running as a non-root user (uid 1000) in a `scratch` image, with a built-in health check (see [Health Check](#health-check)).
 
 ## Quick Start (Docker Compose)
 
@@ -34,13 +34,21 @@ Deploy the companion as a sidecar alongside your Traefik instance.
 
 ```yaml
 services:
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy
+    restart: unless-stopped
+    environment:
+      - CONTAINERS=1
+      - EVENTS=1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
   mesh-companion:
     image: ghcr.io/wolf-infra/traefik-mesh-companion:stable
     container_name: traefik-mesh-companion
     restart: unless-stopped
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
+      - DOCKER_HOST=tcp://socket-proxy:2375
       - SYNC_INTERVAL=1m
 
       # --- Internal Pipeline (NetBird) ---
@@ -67,6 +75,13 @@ services:
       - KUMA_GLOBAL_STATUS_PAGE=home-lab
       - KUMA_GLOBAL_STATUS_PAGE_DOMAIN=status.your-domain.ca
 ```
+
+### Docker socket access
+
+The Docker API is root-equivalent, and mounting the socket `:ro` does not change that: it only makes the socket file read-only, not the API behind it. The image also runs as uid 1000, so on a standard Linux host (socket owned by `root:docker`, mode `0660`) it cannot open a mounted socket at all. Two options:
+
+* **Socket proxy (recommended, used above):** [tecnativa/docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy) exposes only the read endpoints TMC needs (`CONTAINERS=1`, `EVENTS=1`), and TMC reaches it through `DOCKER_HOST` (the standard Docker client environment variables are honored). Don't publish the proxy's port.
+* **Docker group:** mount `/var/run/docker.sock` into TMC and add `group_add: ["<docker gid>"]` (from `getent group docker`). Simpler, but TMC then has full API access.
 
 ## Quick Start (Kubernetes)
 
@@ -144,7 +159,7 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SYNC_INTERVAL` | `1m` | Interval for the full background synchronization loop. |
+| `SYNC_INTERVAL` | `1m` | How often services are rediscovered (container events and Kubernetes watches also trigger it). DNS providers only call their API when the set of discovered hosts changes, so a record edited by hand on the provider side is not repaired until a matching service changes or TMC restarts. |
 | `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
@@ -156,6 +171,34 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 | `EXTERNAL_FILTER_LABEL` | Docker: `traefik.http.routers.*.entrypoints`<br>Kubernetes: `mesh.dns.external` | Label to filter external routers on. `*` is the router name; a key without `*` is read at service level. |
 | `EXTERNAL_FILTER` | Docker: `https`<br>Kubernetes: `true` | Comma-separated values; a router matches if its label value contains one of them. |
 | `EXTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned external records. |
+| `MONITOR_PROVIDER` | `none` | Monitoring provider: `kuma`, `gatus` or `none`. |
+
+### Health Check
+
+TMC serves `GET /health` on port `9999` (fixed, not configurable): `200` while the discovery source (Docker or the Kubernetes API) is reachable, `503` otherwise. `companion -health` probes it and exits non-zero on failure; the image's `HEALTHCHECK` and the Kubernetes readiness probe use it.
+
+### DNS Providers
+
+#### NetBird (internal)
+
+Manages `A` records in the NetBird DNS zones that match each host.
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `NETBIRD_API_TOKEN` | - | NetBird API token. Required. |
+| `NETBIRD_TARGET_IP` | - | IPv4 address the records point to (e.g. the Traefik host's NetBird IP). Required. |
+| `NETBIRD_API_URL` | `https://api.netbird.io/api` | API base URL, for a self-hosted management server. |
+
+#### Cloudflare (external)
+
+Manages proxied records in the zones the token can see (zones are read once at startup).
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `CLOUDFLARE_API_TOKEN` | - | API token with **Zone:Read** and **DNS:Edit** on the zones to manage. Required. |
+| `CLOUDFLARE_TARGET_DOMAIN` | - | Record target. An IP creates `A`/`AAAA` records, anything else a `CNAME` (e.g. `<tunnel-uuid>.cfargotunnel.com`). Required. |
+
+Cleanup (both providers) only deletes records that point at the configured target, so records you manage by hand are left alone.
 
 ### Monitoring Providers
 
@@ -164,7 +207,6 @@ These environment variables define the Global Defaults enforced across the mesh 
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `MONITOR_PROVIDER` | - | Set to `kuma` to enable the provider. |
 | `KUMA_URL` | - | The base URL of your Uptime Kuma instance. |
 | `KUMA_USERNAME` | - | Admin username for Socket.io authentication. |
 | `KUMA_PASSWORD` | - | Admin password for Socket.io authentication. |
@@ -178,6 +220,22 @@ These environment variables define the Global Defaults enforced across the mesh 
 | `KUMA_GLOBAL_STATUS_PAGE_DOMAIN` | - | Auto-enforces a clean URL mapping (FQDN only, no `https://`) on the global page. |
 | `KUMA_DEFAULT_TAGS` | - | Comma-separated list of tags to inject into every monitor created by this node (e.g., `roma`, `prod:red`). |
 | `KUMA_DEFAULT_INTERVAL` | `60` | Global check interval in seconds. |
+| `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down. |
+| `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries. |
+| `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows. |
+| `KUMA_DEFAULT_ACCEPTED_STATUS_CODES` | `200-299` | Comma-separated accepted status codes or ranges. |
+
+#### Gatus
+
+Gatus has no write API, so TMC talks to a [gatus-api-bridge](https://github.com/wolf-infra/gatus-api-bridge) in front of it (`MONITOR_PROVIDER=gatus`).
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `GATUS_BRIDGE_URL` | - | Base URL of the gatus-api-bridge. Required. |
+| `GATUS_API_KEY` | - | Sent as `Authorization: Bearer <key>` when set. |
+| `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
+
+Endpoints default to group `Infrastructure`, `GET`, interval `60s` and conditions `[STATUS] == 200`, `[RESPONSE_TIME] < 500`. Override them with the same label hierarchy as Kuma, using `gatus.<property>` (e.g. `mesh.gatus.interval: "30s"`): `enable`, `name`, `group`, `url`, `method`, `body`, `interval`, `conditions` (comma-separated), `headers` (`Name: value, ...`), `insecure`, `ui.description`.
 
 ---
 
@@ -242,33 +300,17 @@ This project follows [Semantic Versioning](https://semver.org/). Images are auto
 | Tag | Usage | Stability |
 | :--- | :--- | :--- |
 | `latest` | Tracks the `main` branch. Use for testing new features. | Experimental |
-| `stable` | Points to the most recent tagged release. | Recommended |
-| `vX.Y.Z` | A specific immutable version (e.g., `v1.0.0`). | Production |
+| `stable` | Points to the most recent release. | Recommended |
+| `X.Y.Z` | A specific release (e.g., `1.4.2`, no `v`). | Production |
+| `X.Y` | The latest patch of a minor release (e.g., `1.4`). | Production |
+| `sha-<short>` | A specific commit. | Pinning / debugging |
 
 ### How to Release
-To trigger a new stable build, simply tag your commit and push it:
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
+Releases are cut by [release-please](https://github.com/googleapis/release-please): it opens (and keeps updating) a release PR from the Conventional Commits merged into `main`. Merging that PR tags `vX.Y.Z`, publishes the GitHub release and builds the `X.Y.Z`, `X.Y` and `stable` images. Don't push tags by hand.
 
 ## Contributing
 
-The project utilizes a Capability-Driven architectural layout. To add support for additional DNS or Monitoring providers, implement the `core.Processor` interface located in `internal/core/types.go` and place your new integration in either the `internal/dns/` or `internal/monitor/` directories.
-
-```go
-// internal/core/types.go
-type Processor interface {
-    Name() string
-    Process(services []Service) error
-}
-
-// internal/monitor/types.go
-type Provider interface {
-    core.Processor
-    SyncState() error
-}
-```
+See [CONTRIBUTING.md](CONTRIBUTING.md). New DNS or monitoring providers follow [docs/adding-a-provider.md](docs/adding-a-provider.md).
 
 ## License
 This project is licensed under the GNU General Public License v3.0. See the [LICENSE](LICENSE) file for details.
