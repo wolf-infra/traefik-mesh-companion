@@ -161,6 +161,7 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 | :--- | :--- | :--- |
 | `SYNC_INTERVAL` | `1m` | How often services are re-listed. DNS providers only call their API when the set of hosts changes. |
 | `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
+| `DNS_OWNER` | `traefik-mesh-companion` | Marks the DNS records this instance manages; it only updates and deletes its own (see [DNS Providers](#dns-providers)). Instances sharing a zone or a target (several Docker hosts behind one public IP, one tunnel) must each set a distinct value (e.g., `roma`, `firenze`). Keep it short: Cloudflare comments are limited to 100 characters on the Free plan. |
 | `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
@@ -190,6 +191,8 @@ Manages `A` records in the NetBird DNS zones that match each host.
 | `NETBIRD_TARGET_IP` | - | IPv4 address the records point to (e.g. the Traefik host's NetBird IP). Required. |
 | `NETBIRD_API_URL` | `https://api.netbird.io/api` | API base URL, for a self-hosted management server. |
 
+NetBird records have no field that could carry an owner (only name, type, content and TTL, and zones take no `TXT` records), so `DNS_OWNER` does not apply here. Instead TMC remembers the records it created, and the existing records that already exactly match a host it publishes (same name, `A`, `NETBIRD_TARGET_IP`), which it adopts. It only updates and deletes those. That memory is lost on restart: records exactly matching a current host are adopted again, but a host removed while TMC was down keeps its record (delete it by hand), and after changing `NETBIRD_TARGET_IP` across a restart the old records are reported as in the way until you delete them.
+
 #### Cloudflare (external)
 
 Manages proxied records in the zones the token can see (zones are read once at startup).
@@ -199,7 +202,9 @@ Manages proxied records in the zones the token can see (zones are read once at s
 | `CLOUDFLARE_API_TOKEN` | - | API token with **Zone:Read** and **DNS:Edit** on the zones to manage. Required. |
 | `CLOUDFLARE_TARGET_DOMAIN` | - | Record target. An IP creates `A`/`AAAA` records, anything else a `CNAME` (e.g. `<tunnel-uuid>.cfargotunnel.com`). Required. |
 
-Cleanup (both providers) only deletes records that point at the configured target, so records you manage by hand are left alone.
+Every record TMC creates carries the comment `managed-by: <DNS_OWNER>` (visible in the dashboard), and TMC only updates and deletes records with its own comment. A record without that comment that exactly matches a host TMC publishes (same name, type and target) is adopted: TMC adds the comment once, keeps its other settings (e.g., proxying turned off) and logs it. Any other record is left alone, including tunnel CNAMEs you created by hand; if one blocks a host TMC wants to publish, the sync reports an error naming the host and, if it has one, the record's owner. To hand a record over, set its comment to `managed-by: <DNS_OWNER>`.
+
+Cleanup (both providers) only deletes records this instance owns, so records you manage by hand and records of other instances are left alone.
 
 ### Monitoring Providers
 
@@ -304,6 +309,7 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 
 * **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
 * **NetBird is no longer the default:** `INTERNAL_PROVIDER` now defaults to `none`. Set `INTERNAL_PROVIDER=netbird` to keep managing internal records in NetBird.
+* **DNS record ownership:** TMC now only updates and deletes the DNS records it owns (Cloudflare: the `managed-by: <DNS_OWNER>` comment; NetBird: the records it created or adopted). Existing records are adopted on the first sync if they exactly match what TMC wants (same name, type and target); a record for a published host that points elsewhere is reported instead of overwritten, so change a target after upgrading, not during. If several instances share a zone or target, give each a distinct `DNS_OWNER` **before** upgrading: with the same value they would adopt, and clean up, each other's records.
 * **Missing DNS credentials fail startup:** selecting `netbird` or `cloudflare` without its token and target now exits with an error naming the variables, instead of skipping the provider silently.
 
 ## 📦 Releases & Versioning
