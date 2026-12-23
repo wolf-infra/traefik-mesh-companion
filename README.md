@@ -204,7 +204,7 @@ Cleanup (both providers) only deletes records that point at the configured targe
 
 #### Cleanup safety
 
-A bad discovery (a filter typo, the wrong socket, a CRD briefly gone) looks like every service vanishing at once, so cleanup (NetBird and Cloudflare) is guarded:
+A bad discovery (a filter typo, the wrong socket, a CRD briefly gone) looks like every service vanishing at once, so cleanup (NetBird, Cloudflare and Gatus) is guarded:
 
 * **Grace period:** an item is deleted only once it has been missing for 2 syncs in a row, so a container being recreated keeps its record.
 * **Brake:** if one sync would delete at least half of a provider's items (and at least 3), or all of them, every deletion for that provider is held and a `WARN` names the provider and the count. The deletions go through once the same ones have been held for 10 minutes.
@@ -257,6 +257,7 @@ Endpoints default to group `Infrastructure`, `GET`, interval `60s` and condition
 | `GATUS_BRIDGE_URL` | - | The base URL of your gatus-api-bridge. |
 | `GATUS_API_KEY` | - | Bearer token for the bridge. |
 | `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
+| `GATUS_CLEANUP` | `true` | Delete owned endpoints whose service is gone (with the [cleanup safety](#cleanup-safety) delays). `false` never deletes; a value that is not a boolean also means `false`. |
 | `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint the companion would create, e.g. one made by an older version). Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
 
 ---

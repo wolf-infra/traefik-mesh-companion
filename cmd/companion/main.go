@@ -201,7 +201,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 	switch cfg.MonitorProvider {
 	case "gatus":
 		slog.Debug("Booting Gatus Provider...")
-		if g := gatus.New(exec); g != nil {
+		if g := gatus.New(exec, cfg.CleanupForce); g != nil {
 			monitorClient = g
 		}
 	case "kuma":

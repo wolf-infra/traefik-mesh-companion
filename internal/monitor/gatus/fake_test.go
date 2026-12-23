@@ -112,7 +112,7 @@ func (f *fakeBridge) takeCalls() []string {
 
 func newTestClient(srv *httptest.Server, autoEnable, dryRun bool) *Client {
 	return &Client{
-		cfg:     &Config{BridgeURL: srv.URL, APIKey: testKey, AutoEnable: autoEnable, Owner: testOwner},
+		cfg:     &Config{BridgeURL: srv.URL, APIKey: testKey, AutoEnable: autoEnable, Owner: testOwner, Cleanup: true},
 		exec:    core.NewExecutor(dryRun),
 		http:    srv.Client(),
 		tracked: map[endpointKey]GatusEndpoint{},

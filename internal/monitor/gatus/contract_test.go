@@ -24,7 +24,7 @@ func contractClient(t *testing.T) *Client {
 		t.Skip("CONTRACT_GATUS_BRIDGE_URL not set")
 	}
 	return &Client{
-		cfg:     &Config{BridgeURL: url, APIKey: os.Getenv("CONTRACT_GATUS_API_KEY"), AutoEnable: true, Owner: "tmc-ci"},
+		cfg:     &Config{BridgeURL: url, APIKey: os.Getenv("CONTRACT_GATUS_API_KEY"), AutoEnable: true, Owner: "tmc-ci", Cleanup: true},
 		exec:    core.NewExecutor(false),
 		http:    &http.Client{Timeout: 10 * time.Second},
 		tracked: map[endpointKey]GatusEndpoint{},
@@ -108,6 +108,13 @@ func TestContractGatusBridge(t *testing.T) {
 	})
 
 	t.Run("a removed service is deleted", func(t *testing.T) {
+		c.guard.Force = true // the brake is unit-tested; the deletion still waits one sync
+		if err := c.Process(nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := remote(t, c)[key]; !ok {
+			t.Fatalf("%s deleted on its first missing sync", key)
+		}
 		if err := c.Process(nil); err != nil {
 			t.Fatal(err)
 		}
