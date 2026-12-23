@@ -24,7 +24,7 @@ func contractClient(t *testing.T) *Client {
 		t.Skip("CONTRACT_GATUS_BRIDGE_URL not set")
 	}
 	return &Client{
-		cfg:     &Config{BridgeURL: url, APIKey: os.Getenv("CONTRACT_GATUS_API_KEY"), AutoEnable: true},
+		cfg:     &Config{BridgeURL: url, APIKey: os.Getenv("CONTRACT_GATUS_API_KEY"), AutoEnable: true, Owner: "tmc-ci"},
 		exec:    core.NewExecutor(false),
 		http:    &http.Client{Timeout: 10 * time.Second},
 		tracked: map[endpointKey]GatusEndpoint{},
@@ -76,7 +76,7 @@ func TestContractGatusBridge(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored := fresh.tracked[endpointKey{group, "app-web"}]
-		want := c.buildPayload(app, app.Routers[0])
+		want := c.owned(c.buildPayload(app, app.Routers[0]))
 		if !sameEndpoint(stored, want) {
 			t.Errorf("round trip changed the endpoint:\n stored %+v\n sent   %+v", stored, want)
 		}

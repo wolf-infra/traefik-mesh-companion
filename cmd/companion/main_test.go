@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ var appEnv = []string{
 	"EXTERNAL_PROVIDER", "EXTERNAL_FILTER_LABEL", "EXTERNAL_FILTER", "EXTERNAL_CLEANUP",
 	"NETBIRD_API_TOKEN", "NETBIRD_TARGET_IP", "NETBIRD_API_URL",
 	"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_TARGET_DOMAIN",
-	"GATUS_BRIDGE_URL", "GATUS_API_KEY", "GATUS_AUTO_ENABLE",
+	"GATUS_BRIDGE_URL", "GATUS_API_KEY", "GATUS_AUTO_ENABLE", "GATUS_OWNER",
 	"KUMA_URL", "KUMA_USERNAME", "KUMA_PASSWORD", "KUMA_COORDINATOR_MODE", "KUMA_COORDINATOR_URL", "KUMA_COORDINATOR_TOKEN",
 	"KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT",
 }
@@ -300,6 +301,68 @@ func TestRunSurvivesAHealthPortConflict(t *testing.T) {
 	defer cancel()
 	if code := run(ctx, nil, addr); code != 0 {
 		t.Errorf("exit %d, want 0: a health server failure is logged, not fatal", code)
+	}
+}
+
+func TestRunWaitsForAnInFlightSync(t *testing.T) {
+	// Fake Docker daemon: no containers, the event stream hangs until the client goes away.
+	docker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/_ping"):
+			w.Header().Set("Api-Version", "1.44")
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			_, _ = w.Write([]byte("[]"))
+		case strings.HasSuffix(r.URL.Path, "/events"):
+			<-r.Context().Done()
+		}
+	}))
+	defer docker.Close()
+
+	// Fake NetBird: the zone listing answers; the records listing (inside Process) blocks until released.
+	var once sync.Once
+	inSync, release := make(chan struct{}), make(chan struct{})
+	netbird := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/records") {
+			once.Do(func() { close(inSync) })
+			<-release
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]map[string]string{{"id": "z1", "name": "example.com"}})
+	}))
+	defer netbird.Close()
+	free := sync.OnceFunc(func() { close(release) })
+	defer free() // before netbird.Close, which waits for the blocked handler
+
+	setEnv(t, map[string]string{
+		"DRY_RUN": "true", "LOG_LEVEL": "error", "SYNC_INTERVAL": "1h", "INTERNAL_CLEANUP": "true",
+		"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": netbird.URL,
+	})
+	t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(docker.URL, "http://"))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, nil, freeAddr(t)) }()
+
+	select {
+	case <-inSync:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sync never reached NetBird")
+	}
+	cancel() // SIGTERM while Process is mid-flight
+	select {
+	case <-done:
+		t.Fatal("run returned while a sync was still in flight: os.Exit would cut it off")
+	case <-time.After(300 * time.Millisecond):
+	}
+	free()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit %d, want 0", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return once the sync finished")
 	}
 }
 

@@ -33,6 +33,9 @@ func NewDocker() (*Docker, error) {
 }
 
 func (d *Docker) List(ctx context.Context) ([]core.Service, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
 	containers, err := d.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, err
@@ -53,13 +56,15 @@ func (d *Docker) List(ctx context.Context) ([]core.Service, error) {
 	return services, nil
 }
 
-// Watch follows container start/die/destroy events, reconnecting if the stream breaks.
+// Watch follows container start/die/destroy events, reconnecting if the stream breaks. Each
+// (re)connect triggers a sync, catching changes made before the stream was listening.
 func (d *Docker) Watch(ctx context.Context, trigger chan<- struct{}) {
 	eventFilter := client.Filters{}.Add("type", "container").Add("event", "start", "die", "destroy")
 
 	slog.Info("Starting Docker socket watcher...")
 	for {
-		ev := d.cli.Events(ctx, client.EventsListOptions{Filters: eventFilter})
+		ev := d.cli.Events(ctx, client.EventsListOptions{Filters: eventFilter}) // returns once connected
+		notify(trigger)
 	stream:
 		for {
 			select {

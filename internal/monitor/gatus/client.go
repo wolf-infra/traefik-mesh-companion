@@ -25,7 +25,16 @@ type Client struct {
 	exec    *core.Executor
 	http    *http.Client
 	tracked map[endpointKey]GatusEndpoint
+	// legacy holds endpoints without an owner header (made by hand, or by TMC before owner
+	// headers). One is adopted only when TMC wants to create that exact name and group.
+	legacy map[endpointKey]GatusEndpoint
+	synced bool
 }
+
+// ownerHeader carries Config.Owner on every endpoint TMC creates. Gatus endpoints have no tags,
+// and headers are the only stored field that changes nothing users see; Gatus sends it with each
+// check, which targets ignore.
+const ownerHeader = "X-Managed-By"
 
 // endpointKey identifies an endpoint in the bridge (names and groups may contain "/").
 type endpointKey struct{ group, name string }
@@ -49,7 +58,8 @@ func New(exec *core.Executor) *Client {
 
 func (c *Client) Name() string { return "Gatus Bridge" }
 
-// SyncState loads the endpoints the bridge already manages, so Process can update or remove them.
+// SyncState loads the endpoints this instance owns on the bridge, so Process can update or remove
+// them. Endpoints added by hand or by another instance are never tracked, so never touched.
 func (c *Client) SyncState() error {
 	if c.cfg == nil {
 		return nil
@@ -61,17 +71,32 @@ func (c *Client) SyncState() error {
 	if err := c.call(http.MethodGet, "/api/v1/endpoints", nil, &endpoints, http.StatusOK); err != nil {
 		return err
 	}
+	c.tracked = make(map[endpointKey]GatusEndpoint)
+	c.legacy = make(map[endpointKey]GatusEndpoint)
 	for _, ep := range endpoints {
-		c.tracked[keyOf(ep)] = ep
+		switch ep.Headers[ownerHeader] {
+		case c.cfg.Owner:
+			c.tracked[keyOf(ep)] = ep
+		case "":
+			c.legacy[keyOf(ep)] = ep
+		}
 	}
+	c.synced = true
 
-	slog.Info("Gatus state synchronized", "endpoints", len(endpoints))
+	slog.Info("Gatus state synchronized", "endpoints", len(endpoints), "owned", len(c.tracked))
 	return nil
 }
 
 func (c *Client) Process(services []core.Service) error {
 	if c.cfg == nil {
 		return nil
+	}
+	// Without the bridge's state, a changed endpoint would be POSTed (a no-op on the bridge) and
+	// a removed one never deleted, so nothing is written until a sync succeeds.
+	if !c.synced {
+		if err := c.SyncState(); err != nil {
+			return fmt.Errorf("sync state: %w", err)
+		}
 	}
 
 	var errs []error
@@ -82,7 +107,7 @@ func (c *Client) Process(services []core.Service) error {
 			if !c.enabled(svc, router) {
 				continue
 			}
-			payload := c.buildPayload(svc, router)
+			payload := c.owned(c.buildPayload(svc, router))
 			if payload.URL == "" {
 				continue
 			}
@@ -95,6 +120,10 @@ func (c *Client) Process(services []core.Service) error {
 			active[key] = true
 
 			existing, tracked := c.tracked[key]
+			if old, ok := c.legacy[key]; ok && !tracked {
+				slog.Info("adopting endpoint created by an older TMC", "name", payload.Name, "group", payload.Group)
+				existing, tracked = old, true
+			}
 			if tracked && sameEndpoint(existing, payload) {
 				continue
 			}
@@ -105,6 +134,7 @@ func (c *Client) Process(services []core.Service) error {
 					continue
 				}
 				delete(c.tracked, key)
+				delete(c.legacy, key)
 			}
 			if err := c.AddEndpoint(payload); err != nil {
 				errs = append(errs, err)
@@ -114,7 +144,7 @@ func (c *Client) Process(services []core.Service) error {
 		}
 	}
 
-	// Endpoints that are no longer discovered are removed.
+	// Owned endpoints that are no longer discovered are removed.
 	for key := range c.tracked {
 		if active[key] {
 			continue
@@ -152,6 +182,17 @@ func lookup(svc core.Service, router core.Router, key string) string {
 func sameEndpoint(a, b GatusEndpoint) bool {
 	return a.Name == b.Name && a.Group == b.Group && a.URL == b.URL && a.Method == b.Method &&
 		a.Interval == b.Interval && slices.Equal(a.Conditions, b.Conditions) && maps.Equal(a.Headers, b.Headers)
+}
+
+// owned returns ep marked with this instance's owner header.
+func (c *Client) owned(ep GatusEndpoint) GatusEndpoint {
+	headers := maps.Clone(ep.Headers)
+	if headers == nil {
+		headers = make(map[string]string)
+	}
+	headers[ownerHeader] = c.cfg.Owner
+	ep.Headers = headers
+	return ep
 }
 
 func (c *Client) buildPayload(svc core.Service, router core.Router) GatusEndpoint {
@@ -222,9 +263,20 @@ func (c *Client) buildPayload(svc core.Service, router core.Router) GatusEndpoin
 	return payload
 }
 
+// AddEndpoint creates an endpoint. The bridge never overwrites: a name/group it already has
+// answers 200 "exists" unchanged, which is an error here since the payload was not applied.
 func (c *Client) AddEndpoint(payload GatusEndpoint) error {
 	return c.exec.Run("create Gatus endpoint", func() error {
-		return c.call(http.MethodPost, "/api/v1/endpoints", &payload, nil, http.StatusOK, http.StatusCreated)
+		var resp struct {
+			Status string `json:"status"`
+		}
+		if err := c.call(http.MethodPost, "/api/v1/endpoints", &payload, &resp, http.StatusOK, http.StatusCreated); err != nil {
+			return err
+		}
+		if resp.Status == "exists" {
+			return fmt.Errorf("endpoint %s/%s already exists on the bridge and is not owned by %q", payload.Group, payload.Name, c.cfg.Owner)
+		}
+		return nil
 	}, "name", payload.Name, "group", payload.Group)
 }
 

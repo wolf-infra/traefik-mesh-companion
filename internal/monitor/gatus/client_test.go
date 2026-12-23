@@ -1,6 +1,7 @@
 package gatus
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
@@ -51,10 +52,11 @@ func TestSyncState(t *testing.T) {
 		}
 	})
 
-	t.Run("loads existing endpoints, including names with slashes", func(t *testing.T) {
-		a := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://web.example.com"}
-		b := GatusEndpoint{Name: "ns/app-ns-app", Group: "k8s/prod", URL: "https://app.example.com"}
-		f, srv := newFakeBridge(t, a, b)
+	t.Run("loads owned endpoints, including names with slashes", func(t *testing.T) {
+		a := mine(GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://web.example.com"})
+		b := mine(GatusEndpoint{Name: "ns/app-ns-app", Group: "k8s/prod", URL: "https://app.example.com"})
+		manual := GatusEndpoint{Name: "router", Group: "Network", URL: "https://192.168.1.1"}
+		f, srv := newFakeBridge(t, a, b, manual)
 		c := newTestClient(srv, false, false)
 		if err := c.SyncState(); err != nil {
 			t.Fatal(err)
@@ -160,7 +162,7 @@ func TestProcessLifecycle(t *testing.T) {
 		wantCalls []string
 		wantState []string
 	}{
-		{"first run creates", []core.Service{web}, []string{"POST Infrastructure/web-web"}, []string{"Infrastructure/web-web -> https://web.example.com"}},
+		{"first run syncs, then creates", []core.Service{web}, []string{"GET", "POST Infrastructure/web-web"}, []string{"Infrastructure/web-web -> https://web.example.com"}},
 		{"unchanged input makes no calls", []core.Service{web}, nil, []string{"Infrastructure/web-web -> https://web.example.com"}},
 		{"a changed label replaces the endpoint", []core.Service{webMoved}, []string{"DELETE Infrastructure/web-web", "POST Infrastructure/web-web"}, []string{"Infrastructure/web-web -> https://web.example.com/healthz"}},
 		{"unchanged again makes no calls", []core.Service{webMoved}, nil, []string{"Infrastructure/web-web -> https://web.example.com/healthz"}},
@@ -189,7 +191,7 @@ func TestProcessAfterSyncState(t *testing.T) {
 			"mesh.gatus.body":               "ping",
 			"mesh.gatus.ui.description":     "Web",
 		})
-		stored := (&Client{}).buildPayload(insecure, insecure.Routers[0])
+		stored := mine((&Client{}).buildPayload(insecure, insecure.Routers[0]))
 		stored.Body, stored.Client, stored.UI = "", nil, nil
 		f, srv := newFakeBridge(t, stored)
 		c := newTestClient(srv, true, false)
@@ -205,9 +207,13 @@ func TestProcessAfterSyncState(t *testing.T) {
 		}
 	})
 
-	t.Run("an endpoint that is no longer discovered is removed", func(t *testing.T) {
-		orphan := GatusEndpoint{Name: "ns/old-ns-old", Group: "k8s/prod", URL: "https://old.example.com"}
-		f, srv := newFakeBridge(t, orphan)
+	t.Run("only owned endpoints that are no longer discovered are removed", func(t *testing.T) {
+		// manual has no owner header and matches nothing TMC wants, so it is never adopted.
+		orphan := mine(GatusEndpoint{Name: "ns/old-ns-old", Group: "k8s/prod", URL: "https://old.example.com"})
+		manual := GatusEndpoint{Name: "router", Group: "Network", URL: "https://192.168.1.1"}
+		other := GatusEndpoint{Name: "nas-nas", Group: "Infrastructure", URL: "https://nas.example.com",
+			Headers: map[string]string{ownerHeader: "tmc-other-host"}}
+		f, srv := newFakeBridge(t, orphan, manual, other)
 		c := newTestClient(srv, true, false)
 		_ = c.SyncState()
 		f.takeCalls()
@@ -217,10 +223,105 @@ func TestProcessAfterSyncState(t *testing.T) {
 		if got, want := f.takeCalls(), []string{"DELETE k8s/prod/ns/old-ns-old"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("calls = %v, want %v", got, want)
 		}
-		if len(f.state()) != 0 {
-			t.Errorf("endpoints = %v, want none", f.state())
+		want := []string{"Infrastructure/nas-nas -> https://nas.example.com", "Network/router -> https://192.168.1.1"}
+		if got := f.state(); !reflect.DeepEqual(got, want) {
+			t.Errorf("endpoints = %v, want %v", got, want)
 		}
 	})
+
+	t.Run("a headerless endpoint TMC wants is adopted with the owner header", func(t *testing.T) {
+		old := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://web.example.com",
+			Method: "GET", Interval: "60s", Conditions: []string{"[STATUS] == 200", "[RESPONSE_TIME] < 500"}}
+		f, srv := newFakeBridge(t, old)
+		c := newTestClient(srv, true, false)
+		_ = c.SyncState()
+		f.takeCalls()
+		for range 2 {
+			if err := c.Process([]core.Service{web}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, want := f.takeCalls(), []string{"DELETE Infrastructure/web-web", "POST Infrastructure/web-web"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("calls = %v, want %v", got, want)
+		}
+		if got := f.endpoints[keyOf(old)].Headers[ownerHeader]; got != testOwner {
+			t.Errorf("owner header = %q, want %q", got, testOwner)
+		}
+	})
+
+	t.Run("a name taken by another instance is reported, not adopted", func(t *testing.T) {
+		other := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://other.example.com",
+			Headers: map[string]string{ownerHeader: "tmc-other-host"}}
+		f, srv := newFakeBridge(t, other)
+		c := newTestClient(srv, true, false)
+		_ = c.SyncState()
+		for range 2 { // never tracked, so never deleted by a later run either
+			if err := c.Process([]core.Service{web}); err == nil {
+				t.Error("Process() = nil, want an error for the unapplied endpoint")
+			}
+		}
+		if got, want := f.state(), []string{"Infrastructure/web-web -> https://other.example.com"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("endpoints = %v, want %v", got, want)
+		}
+		if len(c.tracked) != 0 {
+			t.Errorf("tracked = %v, want empty", c.tracked)
+		}
+	})
+}
+
+func TestTwoInstancesShareABridge(t *testing.T) {
+	f, srv := newFakeBridge(t)
+	a := newTestClient(srv, true, false)
+	b := newTestClient(srv, true, false)
+	b.cfg.Owner = "tmc-other-host"
+
+	if err := a.Process([]core.Service{web}); err != nil {
+		t.Fatal(err)
+	}
+	for cycle := 1; cycle <= 3; cycle++ { // b first syncs after a created web-web
+		if err := a.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Process([]core.Service{api}); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"Infrastructure/api-api -> https://api.example.com", "Infrastructure/web-web -> https://web.example.com"}
+		if got := f.state(); !reflect.DeepEqual(got, want) {
+			t.Errorf("cycle %d: endpoints = %v, want %v", cycle, got, want)
+		}
+	}
+}
+
+func TestProcessAfterFailedSyncState(t *testing.T) {
+	// The bridge never overwrites on POST, so without its state a changed endpoint would stay
+	// stale and a removed one would linger: Process must sync before writing anything.
+	stale := mine(GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://old.example.com",
+		Method: "GET", Interval: "60s", Conditions: []string{"[STATUS] == 200", "[RESPONSE_TIME] < 500"}})
+	gone := mine(GatusEndpoint{Name: "removed-removed", Group: "Infrastructure", URL: "https://removed.example.com"})
+	f, srv := newFakeBridge(t, stale, gone)
+	c := newTestClient(srv, true, false)
+
+	f.fail[http.MethodGet] = http.StatusServiceUnavailable
+	if err := c.SyncState(); err == nil {
+		t.Fatal("SyncState() = nil while the bridge is down")
+	}
+	if err := c.Process([]core.Service{web}); err == nil {
+		t.Fatal("Process() = nil while the bridge is still down")
+	}
+	if got := f.takeCalls(); !reflect.DeepEqual(got, []string{"GET (failed)", "GET (failed)"}) {
+		t.Errorf("calls = %v, want only the failed syncs", got)
+	}
+
+	delete(f.fail, http.MethodGet) // the bridge comes back
+	for cycle := 1; cycle <= 2; cycle++ {
+		if err := c.Process([]core.Service{web}); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"Infrastructure/web-web -> https://web.example.com"}
+		if got := f.state(); !reflect.DeepEqual(got, want) {
+			t.Errorf("cycle %d: endpoints = %v, want %v", cycle, got, want)
+		}
+	}
 }
 
 func TestProcessDuplicates(t *testing.T) {
@@ -240,7 +341,7 @@ func TestProcessDuplicates(t *testing.T) {
 	if got, want := f.state(), []string{"Infrastructure/Shared -> https://a.example.com"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("endpoints = %v, want %v", got, want)
 	}
-	if got, want := f.takeCalls(), []string{"POST Infrastructure/Shared"}; !reflect.DeepEqual(got, want) {
+	if got, want := f.takeCalls(), []string{"GET", "POST Infrastructure/Shared"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("calls = %v, want %v", got, want)
 	}
 }
@@ -304,6 +405,7 @@ func TestProcessFailures(t *testing.T) {
 		f, srv := newFakeBridge(t)
 		c := newTestClient(srv, true, false)
 		c.tracked[endpointKey{"g", "ghost"}] = GatusEndpoint{Name: "ghost", Group: "g"}
+		c.synced = true
 		if err := c.Process(nil); err != nil {
 			t.Fatalf("Process() = %v, want nil on 404", err)
 		}

@@ -238,6 +238,16 @@ Gatus has no write API, so TMC talks to a [gatus-api-bridge](https://github.com/
 
 Endpoints default to group `Infrastructure`, `GET`, interval `60s` and conditions `[STATUS] == 200`, `[RESPONSE_TIME] < 500`. Override them with the same label hierarchy as Kuma, using `gatus.<property>` (e.g. `mesh.gatus.interval: "30s"`): `enable`, `name`, `group`, `url`, `method`, `body`, `interval`, `conditions` (comma-separated), `headers` (`Name: value, ...`), `insecure`, `ui.description`.
 
+#### Gatus (via gatus-api-bridge)
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `MONITOR_PROVIDER` | - | Set to `gatus` to enable the provider. |
+| `GATUS_BRIDGE_URL` | - | The base URL of your gatus-api-bridge. |
+| `GATUS_API_KEY` | - | Bearer token for the bridge. |
+| `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
+| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint the companion would create, e.g. one made by an older version). Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
+
 ---
 
 ## 🏷️ Manual Overrides & Labels
