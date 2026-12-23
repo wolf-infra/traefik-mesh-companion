@@ -210,7 +210,7 @@ A bad discovery (a filter typo, the wrong socket, a CRD briefly gone) looks like
 * **Brake:** if one sync would delete at least half of a provider's items (and at least 3), or all of them, every deletion for that provider is held and a `WARN` names the provider and the count. The deletions go through once the same ones have been held for 10 minutes.
 * **Force:** `CLEANUP_FORCE=true` skips the brake (not the grace period) when you really mean to remove everything.
 
-This state is kept in memory, so a restart starts the wait over.
+This state is kept in memory, so a restart starts the wait over. With `WATCHER=kubernetes`, a resource type that listed fine and then returns 404 fails the sync for 3 cycles before it counts as uninstalled.
 
 ### Monitoring Providers
 

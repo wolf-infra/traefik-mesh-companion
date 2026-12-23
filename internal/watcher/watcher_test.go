@@ -124,6 +124,7 @@ func TestSyncAll_EveryProcessorRunsInOrder(t *testing.T) {
 
 func TestSyncAll_EmptyListStillRunsProcessors(t *testing.T) {
 	// An empty but successful list is real state: processors must run so cleanup can happen.
+	// Each provider's delete guard (core.DeleteGuard) holds a sudden mass deletion.
 	proc := &MockProcessor{}
 	var healthy atomic.Bool
 	New(&fakeSource{}, time.Minute, []core.Processor{proc}, &healthy).SyncAll(context.Background())

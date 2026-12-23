@@ -30,7 +30,16 @@ type resource struct {
 	path    string
 	decode  func(io.Reader) ([]core.Service, error)
 	missing atomic.Bool // last list returned 404; used to log transitions once
+
+	// Only List touches these. A kind that listed before and now 404s fails the list for
+	// vanishGrace cycles before it counts as uninstalled: a CRD briefly gone must not read as
+	// "no routes", which cleanup would act on.
+	listed   bool // listed successfully since it last counted as uninstalled
+	vanished int  // consecutive 404s since it was listed
 }
+
+// vanishGrace is how many cycles a kind that listed before may 404 before it counts as uninstalled.
+const vanishGrace = 3
 
 // Kubernetes discovers services from the API server using plain HTTP (no client-go).
 type Kubernetes struct {
@@ -82,8 +91,9 @@ func decodeList[L interface{ services() []core.Service }](body io.Reader) ([]cor
 	return list.services(), nil
 }
 
-// List returns services from every installed resource type. A missing CRD (404) is skipped;
-// any other failure fails the whole list so processors never see a partial view.
+// List returns services from every installed resource type. A kind missing since startup (404)
+// is skipped; one that vanishes fails the list for vanishGrace cycles first. Any other failure
+// fails the whole list so processors never see a partial view.
 func (k *Kubernetes) List(ctx context.Context) ([]core.Service, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -92,6 +102,13 @@ func (k *Kubernetes) List(ctx context.Context) ([]core.Service, error) {
 	for _, r := range k.resources {
 		body, err := k.get(ctx, r.path)
 		if errors.Is(err, errNotFound) {
+			if r.listed {
+				if r.vanished++; r.vanished <= vanishGrace {
+					return nil, fmt.Errorf("list %s: %w after listing fine; skipping this sync in case it comes back (%d/%d)", r.kind, err, r.vanished, vanishGrace)
+				}
+				slog.Warn("Resource type still missing, treating it as uninstalled; its records may be cleaned up", "kind", r.kind, "syncs", vanishGrace)
+				r.listed, r.vanished = false, 0
+			}
 			k.setMissing(r, true)
 			continue
 		}
@@ -104,6 +121,7 @@ func (k *Kubernetes) List(ctx context.Context) ([]core.Service, error) {
 			return nil, fmt.Errorf("decode %s list: %w", r.kind, err)
 		}
 		k.setMissing(r, false)
+		r.listed, r.vanished = true, 0
 		services = append(services, svcs...)
 	}
 	return services, nil
