@@ -5,28 +5,44 @@
 ![Version](https://img.shields.io/github/v/release/wolf-infra/traefik-mesh-companion?color=orange)
 ![License](https://img.shields.io/badge/license-GNU%20GPLv3-green)
 
-Traefik Mesh Companion is a lightweight, automated synchronizer for Traefik. It watches the local Docker socket **or** a Kubernetes cluster (`Ingress` and Traefik `IngressRoute`) and automatically synchronizes Traefik routes to external DNS providers, Mesh VPN networks, and Uptime Monitoring services.
+Traefik Mesh Companion (TMC) turns the routes you already declared for Traefik into DNS records and uptime monitors — no second set of labels. Add a container with a `Host(...)` rule (or a Kubernetes `Ingress`/`IngressRoute`) and TMC publishes the host on your NetBird network, on Cloudflare, or both, and can create an Uptime Kuma or Gatus check for it. When the service goes away, TMC removes the DNS records it created.
 
-It is designed to facilitate Split-Horizon DNS in edge deployments and fully automate infrastructure observability without requiring manual dashboard configuration.
+Not related to Traefik Labs' Traefik Mesh.
+
+## When to use TMC (and when not)
+
+* **Use TMC** if Traefik is already your source of truth, you run Docker hosts or a small Kubernetes cluster, and you want NetBird (private) and/or Cloudflare (public, including Tunnel CNAMEs) DNS plus a monitor per route, from one small container.
+* **Use [external-dns](https://github.com/kubernetes-sigs/external-dns) instead** on Kubernetes-only setups that need another DNS provider (Route 53, PowerDNS, Pi-hole, ...) or `Service`/`Gateway` sources. TMC supports exactly NetBird and Cloudflare.
+* **Use [AutoKuma](https://github.com/BigBoot/AutoKuma) instead** if you want fine-grained Uptime Kuma monitors (any monitor type, edits and deletions kept in sync) that are not tied to Traefik routes. TMC only creates HTTP monitors, and never updates or deletes them (see [Uptime Kuma](#uptime-kuma)).
+* **A Docker-only Cloudflare companion** (one that reads Traefik labels and writes Cloudflare records) is enough if all you need is public DNS on Docker.
 
 ## Architecture
 
-The companion operates using a multi-pipeline capability architecture, allowing a single instance to manage internal DNS, external DNS, and monitoring simultaneously:
+One instance runs up to three independent pipelines on every sync (every `SYNC_INTERVAL`, and on each container start/stop or Kubernetes change):
 
-1. **Internal Pipeline (DNS):** Monitors specific Traefik labels (e.g., `entrypoints=internal`) and synchronizes those hosts to a Mesh VPN provider (e.g., NetBird).
-2. **External Pipeline (DNS):** Monitors public-facing labels (e.g., `entrypoints=https`) and synchronizes those hosts to a public DNS provider (e.g., Cloudflare), supporting both standard A-records and CNAMEs for secure tunnels.
-3. **Monitoring Pipeline:** Dynamically creates, groups, and tracks HTTP monitors in Uptime Kuma (or Gatus, through a gatus-api-bridge) based on discovered Traefik routers.
-4. **Distributed Coordinator:** Operates in a Server/Client topology to prevent API race conditions when managing Uptime Kuma UI states across multiple edge nodes simultaneously.
+1. **Internal DNS (NetBird):** hosts of routers selected by the internal filter get an `A` record pointing to `NETBIRD_TARGET_IP`.
+2. **External DNS (Cloudflare):** hosts of routers selected by the external filter get a proxied `CNAME` (e.g. a Cloudflare Tunnel) or `A`/`AAAA` record.
+3. **Monitoring (Uptime Kuma or Gatus):** each enabled router gets an HTTP check on `https://<host><path>`.
+
+Several instances (one per Docker host) can share one Uptime Kuma through the [coordinator](#advanced-setup-several-hosts-sharing-one-uptime-kuma).
+
+> **How it decides**
+> 1. **Discovery:** a Docker container needs `traefik.enable=true`; each `traefik.http.routers.<name>.rule` is one router. In Kubernetes, every `Ingress` and `IngressRoute` is read.
+> 2. **Selection:** each DNS pipeline keeps the routers whose filter label matches one of its comma-separated values exactly (by default the external pipeline matches entrypoint `https` on Docker, annotation `mesh.dns.external: "true"` on Kubernetes; the internal one takes every router). `mesh.dns.internal`/`mesh.dns.external`/`mesh.managed` labels override the filters.
+> 3. **Write:** the host gets a record in the most specific zone that contains it (the zone must already exist; hosts without one are skipped with a warning), and enabled routers get a monitor.
+> 4. **Ownership and cleanup:** TMC only changes and deletes records it created or adopted. With cleanup on, a record whose router is gone is deleted after a grace period, and a deletion of half or more of the records is held for 10 minutes (see [Cleanup safety](#cleanup-safety)).
+>
+> "Internal" means reachable over NetBird: typically a Traefik entrypoint bound to the NetBird interface (e.g. `internal`). TMC writes `A <host> → NETBIRD_TARGET_IP` (Traefik's NetBird IP) into the NetBird DNS zone matching the host.
 
 ## Features
-* **Zero-Config Auto-Discovery Engine:** Employs a lightweight, pure-Go regular expression engine to natively parse complex Traefik routing rules (including nested `Host`, `PathPrefix`, `&&`, and `||` logic). By omitting Traefik's internal packages, the binary stays small and does not break when Traefik's Go internals change.
-* **Tested State Management:** Sync decisions are pure functions, and the `internal/` packages are at (or near) 100% statement coverage, including fake-API tests for every provider.
-* **Global URL Deduplication:** Smartly evaluates generated endpoints across all containers. If multiple Traefik routers resolve to the exact same URL, the companion groups them into a single Uptime Kuma monitor to prevent API spam.
-* **Dynamic Status Pages & Domain Binding:** Automatically provisions Uptime Kuma Status Pages and Groups on the fly. You can dynamically bind Traefik router domains directly to Uptime Kuma Status Pages using a single label.
-* **Smart Auto-Color Tagging:** Automatically injects UI tags (like the server hostname) into Uptime Kuma monitors, utilizing a deterministic hash (`djb2`) to assign distinct, repeatable colors across your mesh without manual configuration.
-* **Safe Orphan Cleanup:** Automatically removes stale DNS records when containers are destroyed, protected by a strict Target Lock to prevent accidental deletion of manually managed records.
-* **Traefik-Safe Overrides:** Fine-tune specific routers (custom paths like `/health`, intervals, expected status codes) using a custom `mesh.routers.*` namespace that bypasses Traefik's strict schema validator.
-* **Ultra-Low Footprint:** Compiled as a statically linked Go binary running as a non-root user (uid 1000) in a `scratch` image, with a built-in health check (see [Health Check](#health-check)).
+
+* **Reads Traefik's own config:** hosts and paths come from `Host(...)`, `Path(...)` and `PathPrefix(...)` in router rules (including `&&`, `||` and several hosts per rule); `HostRegexp`, `HostSNI` and negated matchers are ignored.
+* **Docker or Kubernetes:** the Docker socket (directly or through a socket proxy) or the in-cluster API (`Ingress` and Traefik `IngressRoute`), with read-only access.
+* **Split DNS:** the same host can be private (NetBird) and public (Cloudflare), chosen per router by entrypoint or label.
+* **Safe cleanup:** only records TMC owns are deleted, never on the first sync they go missing, and mass deletions are held. Cleanup is off by default.
+* **Monitors:** Uptime Kuma HTTP monitors with status pages, groups, tags (fixed or auto-colored) and custom status-page domains; or Gatus endpoints through [gatus-api-bridge](https://github.com/wolf-infra/gatus-api-bridge). Routers resolving to the same URL and name share one Kuma monitor.
+* **Per-router overrides** under `mesh.*` labels (health path, interval, status codes, ...), outside Traefik's `traefik.*` namespace so Traefik never rejects them.
+* **Small and locked down:** a static Go binary in a `scratch` image, running as uid 1000, with a [health check](#health-check). `DRY_RUN=true` logs every write instead of making it.
 
 ## Quick Start (Docker Compose)
 
@@ -92,7 +108,7 @@ Set `WATCHER=kubernetes` and the companion discovers services from the API serve
 | `networking.k8s.io/v1` `Ingress` | `spec.rules[].host` (wildcards skipped) | annotation `traefik.ingress.kubernetes.io/router.entrypoints` | `<namespace>-<name>` |
 | `traefik.io/v1alpha1` `IngressRoute` | `Host(...)` in `spec.routes[].match` | `spec.entryPoints` | `<namespace>-<name>`, plus `-<index>` if it has several routes |
 
-Dots in names become `-`. Services are named `<namespace>/<name>`. Annotations starting with `mesh.` act exactly like Docker labels (see [Manual Overrides](#️-manual-overrides--labels)). If the IngressRoute CRD isn't installed, the companion logs it once and carries on with Ingresses.
+Dots in names become `-`. Services are named `<namespace>/<name>`. Annotations starting with `mesh.` act exactly like Docker labels (see [Labels and overrides](#labels-and-overrides)). If the IngressRoute CRD isn't installed, the companion logs it once and carries on with Ingresses.
 
 > Kubernetes caps unprefixed annotation keys at 63 characters, so router-level keys like `mesh.routers.<ns>-<name>.kuma.accepted_status_codes` often don't fit. Since one object is one service, prefer the service-level form (`mesh.kuma.<property>`).
 
@@ -132,7 +148,7 @@ metadata:
 
 The companion never touches certificates: cert-manager (or whatever you use) keeps owning TLS. A single replica needs no coordinator settings: with no `KUMA_COORDINATOR_URL` it manages status pages itself and opens no port.
 
-## 🌐 Advanced Setup: Distributed Mesh (Coordinator Pattern)
+## Advanced setup: several hosts sharing one Uptime Kuma
 
 When running the companion across multiple edge servers (e.g., `roma`, `firenze`), you will encounter an Uptime Kuma API race condition if all nodes attempt to write to the Status Page UI simultaneously. 
 
@@ -221,7 +237,7 @@ This state is kept in memory, so a restart starts the wait over. With `WATCHER=k
 
 ### Monitoring Providers
 
-#### Uptime Kuma Global Defaults
+#### Uptime Kuma
 These environment variables define the Global Defaults enforced across the mesh when service-specific labels are missing.
 
 | Variable | Default | Description |
@@ -260,7 +276,7 @@ Endpoints default to group `Infrastructure`, `GET`, interval `60s` and condition
 
 ---
 
-## 🏷️ Manual Overrides & Labels
+## Labels and overrides
 
 You can fine-tune how the companion interacts with specific containers by adding labels to your Docker services. 
 
@@ -282,7 +298,7 @@ To prevent breaking Traefik's strict internal schema validation, **do not place 
       mesh.kuma.tags: "backend, prod"
 ```
 
-### 📊 Uptime Kuma Override Properties
+### Uptime Kuma labels
 
 Apply these suffixes to the hierarchy above to override global defaults.
 
@@ -304,7 +320,7 @@ Apply these suffixes to the hierarchy above to override global defaults.
 | `interval` | `30` | Per-service check interval in seconds. |
 | `accepted_status_codes` | `200, 302` | Enforce specific status codes (comma-separated). |
 
-### 🌐 DNS Overrides
+### DNS labels
 These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`) for every pipeline:
 * `managed=false`: Ignore this router everywhere. Its DNS records are left untouched (never created, never cleaned up) and it gets no monitor.
 * `dns.internal`: `true/false` to force-enable/disable internal Mesh DNS sync, regardless of the filter.
@@ -326,7 +342,7 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 * **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` now match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected routers on an `https-lan` entrypoint; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).
 * **Internal filter defaults removed:** 1.x defaulted to `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=traefik`. 2.0 sets neither, so every router is internal. To keep the 1.x selection, set both explicitly: `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=<your internal entrypoints>` (with exact matching, `traefik` now selects only an entrypoint named exactly `traefik`).
 
-## 📦 Releases & Versioning
+## Releases & Versioning
 
 This project follows [Semantic Versioning](https://semver.org/). Images are automatically built and pushed to **GitHub Container Registry (GHCR)** via GitHub Actions.
 
