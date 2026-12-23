@@ -25,7 +25,10 @@ type Client struct {
 	exec    *core.Executor
 	http    *http.Client
 	tracked map[endpointKey]GatusEndpoint
-	synced  bool
+	// legacy holds endpoints without an owner header (made by hand, or by TMC before owner
+	// headers). One is adopted only when TMC wants to create that exact name and group.
+	legacy map[endpointKey]GatusEndpoint
+	synced bool
 }
 
 // ownerHeader carries Config.Owner on every endpoint TMC creates. Gatus endpoints have no tags,
@@ -69,9 +72,13 @@ func (c *Client) SyncState() error {
 		return err
 	}
 	c.tracked = make(map[endpointKey]GatusEndpoint)
+	c.legacy = make(map[endpointKey]GatusEndpoint)
 	for _, ep := range endpoints {
-		if ep.Headers[ownerHeader] == c.cfg.Owner {
+		switch ep.Headers[ownerHeader] {
+		case c.cfg.Owner:
 			c.tracked[keyOf(ep)] = ep
+		case "":
+			c.legacy[keyOf(ep)] = ep
 		}
 	}
 	c.synced = true
@@ -113,6 +120,10 @@ func (c *Client) Process(services []core.Service) error {
 			active[key] = true
 
 			existing, tracked := c.tracked[key]
+			if old, ok := c.legacy[key]; ok && !tracked {
+				slog.Info("adopting endpoint created by an older TMC", "name", payload.Name, "group", payload.Group)
+				existing, tracked = old, true
+			}
 			if tracked && sameEndpoint(existing, payload) {
 				continue
 			}
@@ -123,6 +134,7 @@ func (c *Client) Process(services []core.Service) error {
 					continue
 				}
 				delete(c.tracked, key)
+				delete(c.legacy, key)
 			}
 			if err := c.AddEndpoint(payload); err != nil {
 				errs = append(errs, err)

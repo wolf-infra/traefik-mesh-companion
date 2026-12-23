@@ -208,6 +208,7 @@ func TestProcessAfterSyncState(t *testing.T) {
 	})
 
 	t.Run("only owned endpoints that are no longer discovered are removed", func(t *testing.T) {
+		// manual has no owner header and matches nothing TMC wants, so it is never adopted.
 		orphan := mine(GatusEndpoint{Name: "ns/old-ns-old", Group: "k8s/prod", URL: "https://old.example.com"})
 		manual := GatusEndpoint{Name: "router", Group: "Network", URL: "https://192.168.1.1"}
 		other := GatusEndpoint{Name: "nas-nas", Group: "Infrastructure", URL: "https://nas.example.com",
@@ -228,9 +229,30 @@ func TestProcessAfterSyncState(t *testing.T) {
 		}
 	})
 
-	t.Run("a name taken by a foreign endpoint is reported, not adopted", func(t *testing.T) {
-		manual := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://manual.example.com"}
-		f, srv := newFakeBridge(t, manual)
+	t.Run("a headerless endpoint TMC wants is adopted with the owner header", func(t *testing.T) {
+		old := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://web.example.com",
+			Method: "GET", Interval: "60s", Conditions: []string{"[STATUS] == 200", "[RESPONSE_TIME] < 500"}}
+		f, srv := newFakeBridge(t, old)
+		c := newTestClient(srv, true, false)
+		_ = c.SyncState()
+		f.takeCalls()
+		for range 2 {
+			if err := c.Process([]core.Service{web}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, want := f.takeCalls(), []string{"DELETE Infrastructure/web-web", "POST Infrastructure/web-web"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("calls = %v, want %v", got, want)
+		}
+		if got := f.endpoints[keyOf(old)].Headers[ownerHeader]; got != testOwner {
+			t.Errorf("owner header = %q, want %q", got, testOwner)
+		}
+	})
+
+	t.Run("a name taken by another instance is reported, not adopted", func(t *testing.T) {
+		other := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://other.example.com",
+			Headers: map[string]string{ownerHeader: "tmc-other-host"}}
+		f, srv := newFakeBridge(t, other)
 		c := newTestClient(srv, true, false)
 		_ = c.SyncState()
 		for range 2 { // never tracked, so never deleted by a later run either
@@ -238,7 +260,7 @@ func TestProcessAfterSyncState(t *testing.T) {
 				t.Error("Process() = nil, want an error for the unapplied endpoint")
 			}
 		}
-		if got, want := f.state(), []string{"Infrastructure/web-web -> https://manual.example.com"}; !reflect.DeepEqual(got, want) {
+		if got, want := f.state(), []string{"Infrastructure/web-web -> https://other.example.com"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("endpoints = %v, want %v", got, want)
 		}
 		if len(c.tracked) != 0 {

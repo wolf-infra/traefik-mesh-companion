@@ -182,7 +182,7 @@ These environment variables define the Global Defaults enforced across the mesh 
 | `GATUS_BRIDGE_URL` | - | The base URL of your gatus-api-bridge. |
 | `GATUS_API_KEY` | - | Bearer token for the bridge. |
 | `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
-| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone. Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
+| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint the companion would create, e.g. one made by an older version). Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
 
 ---
 
