@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -35,7 +36,7 @@ func TestNew(t *testing.T) {
 	t.Run("missing config returns nil", func(t *testing.T) {
 		t.Setenv("CLOUDFLARE_API_TOKEN", "")
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", "")
-		if c := New(&config.Pipeline{}, nil); c != nil {
+		if c := New(&config.Pipeline{}, nil, 0); c != nil {
 			t.Errorf("New() = %+v, want nil", c)
 		}
 	})
@@ -44,11 +45,11 @@ func TestNew(t *testing.T) {
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", tunnel)
 		exec := core.NewExecutor(true)
 		p := &config.Pipeline{}
-		c := New(p, exec)
+		c := New(p, exec, time.Hour)
 		if c == nil {
 			t.Fatal("New() = nil")
 		}
-		if c.pipelineCfg != p || c.exec != exec || c.zoneMap == nil || c.cfCfg.Target != tunnel {
+		if c.pipelineCfg != p || c.exec != exec || c.zoneMap == nil || c.cfCfg.Target != tunnel || c.resync != time.Hour || c.now == nil {
 			t.Errorf("client not wired: %+v", c)
 		}
 	})
@@ -163,6 +164,28 @@ func TestSync(t *testing.T) {
 			active:     hosts("app.example.com"),
 			wantState:  []string{"z1/app.example.com=tunnel.example.net(CNAME)+proxy"},
 			wantWrites: []string{"PATCH /zones/z1/dns_records/r1"},
+			wantReads:  []string{"GET /zones/z1/dns_records"},
+		},
+		{
+			name:   "a correct A record next to a manual AAAA is left alone",
+			zones:  []fakeZone{zoneExample},
+			target: "203.0.113.10",
+			existing: map[string][]fakeRecord{"z1": {
+				{ID: "aaaa", Type: "AAAA", Name: "app.example.com", Content: "2001:db8::1"},
+				{ID: "a", Type: "A", Name: "app.example.com", Content: "203.0.113.10"},
+			}},
+			active:    hosts("app.example.com"),
+			wantState: []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)"},
+			wantReads: []string{"GET /zones/z1/dns_records"},
+		},
+		{
+			name:       "a manual AAAA is never turned into the A record",
+			zones:      []fakeZone{zoneExample},
+			target:     "203.0.113.10",
+			existing:   map[string][]fakeRecord{"z1": {{ID: "aaaa", Type: "AAAA", Name: "app.example.com", Content: "2001:db8::1"}}},
+			active:     hosts("app.example.com"),
+			wantState:  []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)+proxy"},
+			wantWrites: []string{"POST /zones/z1/dns_records"},
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
 		{
@@ -430,4 +453,56 @@ func TestProcess(t *testing.T) {
 			t.Errorf("records = %v, want %v", got, want)
 		}
 	})
+}
+
+func TestProcessResync(t *testing.T) {
+	services := []core.Service{
+		svc("public", map[string]string{"traefik.http.routers.p.rule": "Host(`pub.example.com`)"}),
+		svc("other", map[string]string{"traefik.http.routers.o.rule": "Host(`pub.other.org`)"}),
+	}
+
+	f, srv := newFakeCloudflare(t, zoneExample)
+	c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
+	clock := time.Unix(0, 0)
+	c.now = func() time.Time { return clock }
+	c.lastResync = clock
+	c.resync = time.Hour
+
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.records["z1"] = nil // deleted by hand in the dashboard
+	f.zones = append(f.zones, zoneOther)
+	f.mu.Unlock()
+
+	clock = clock.Add(59 * time.Minute)
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(); len(got) != 0 {
+		t.Fatalf("before the interval: records = %v, want none (no sync)", got)
+	}
+
+	clock = clock.Add(time.Minute)
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"z1/pub.example.com=tunnel.example.net(CNAME)+proxy", "z3/pub.other.org=tunnel.example.net(CNAME)+proxy"}
+	if got := f.state(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the interval: records = %v, want %v (deleted record repaired, new zone used)", got, want)
+	}
+
+	// A failed zone reload keeps the previous zones and still resyncs.
+	f.mu.Lock()
+	f.fail["GET /zones"] = 403
+	f.records = map[string][]fakeRecord{}
+	f.mu.Unlock()
+	clock = clock.Add(time.Hour)
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a failed zone reload: records = %v, want %v", got, want)
+	}
 }

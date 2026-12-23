@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -28,7 +29,7 @@ func TestNew(t *testing.T) {
 	t.Run("missing config returns nil", func(t *testing.T) {
 		t.Setenv("NETBIRD_API_TOKEN", "")
 		t.Setenv("NETBIRD_TARGET_IP", "")
-		if c := New(&config.Pipeline{}, nil); c != nil {
+		if c := New(&config.Pipeline{}, nil, 0); c != nil {
 			t.Errorf("New() = %+v, want nil", c)
 		}
 	})
@@ -38,11 +39,11 @@ func TestNew(t *testing.T) {
 		t.Setenv("NETBIRD_API_URL", "")
 		exec := core.NewExecutor(true)
 		p := &config.Pipeline{Cleanup: true}
-		c := New(p, exec)
+		c := New(p, exec, time.Hour)
 		if c == nil {
 			t.Fatal("New() = nil")
 		}
-		if c.pipelineCfg != p || c.exec != exec || c.httpClient == nil || c.zoneMap == nil {
+		if c.pipelineCfg != p || c.exec != exec || c.httpClient == nil || c.zoneMap == nil || c.resync != time.Hour || c.now == nil {
 			t.Errorf("client not wired: %+v", c)
 		}
 		if c.nbCfg.APIURL != "https://api.netbird.io/api" {
@@ -162,6 +163,26 @@ func TestSync(t *testing.T) {
 			active:     hosts("app.example.com"),
 			wantState:  []string{"z1/app.example.com=10.0.0.1(A)"},
 			wantWrites: []string{"PUT /dns/zones/z1/records/c1"},
+			wantReads:  []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:  "a correct A record next to a manual AAAA is left alone",
+			zones: []Zone{zoneExample},
+			existing: map[string][]Record{"z1": {
+				{ID: "aaaa", Name: "app.example.com", Type: "AAAA", Content: "fd00::1"},
+				{ID: "a", Name: "app.example.com", Type: "A", Content: "10.0.0.1"},
+			}},
+			active:    hosts("app.example.com"),
+			wantState: []string{"z1/app.example.com=10.0.0.1(A)", "z1/app.example.com=fd00::1(AAAA)"},
+			wantReads: []string{"GET /dns/zones/z1/records"},
+		},
+		{
+			name:       "a manual AAAA is never turned into the A record",
+			zones:      []Zone{zoneExample},
+			existing:   map[string][]Record{"z1": {{ID: "aaaa", Name: "app.example.com", Type: "AAAA", Content: "fd00::1"}}},
+			active:     hosts("app.example.com"),
+			wantState:  []string{"z1/app.example.com=10.0.0.1(A)", "z1/app.example.com=fd00::1(AAAA)"},
+			wantWrites: []string{"POST /dns/zones/z1/records"},
 			wantReads:  []string{"GET /dns/zones/z1/records"},
 		},
 		{
@@ -442,4 +463,56 @@ func TestProcess(t *testing.T) {
 			t.Errorf("records = %v, want %v", got, want)
 		}
 	})
+}
+
+func TestProcessResync(t *testing.T) {
+	services := []core.Service{
+		svc("web", map[string]string{"traefik.http.routers.web.rule": "Host(`web.example.com`)"}),
+		svc("other", map[string]string{"traefik.http.routers.o.rule": "Host(`web.other.org`)"}),
+	}
+
+	f, srv := newFakeNetBird(t, zoneExample)
+	c := newTestClient(t, srv, config.Pipeline{}, false)
+	clock := time.Unix(0, 0)
+	c.now = func() time.Time { return clock }
+	c.lastResync = clock
+	c.resync = time.Hour
+
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.records["z1"] = nil // deleted by hand in the dashboard
+	f.zones = append(f.zones, zoneOther)
+	f.mu.Unlock()
+
+	clock = clock.Add(59 * time.Minute)
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(); len(got) != 0 {
+		t.Fatalf("before the interval: records = %v, want none (no sync)", got)
+	}
+
+	clock = clock.Add(time.Minute)
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"z1/web.example.com=10.0.0.1(A)", "z3/web.other.org=10.0.0.1(A)"}
+	if got := f.state(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the interval: records = %v, want %v (deleted record repaired, new zone used)", got, want)
+	}
+
+	// A failed zone reload keeps the previous zones and still resyncs.
+	f.mu.Lock()
+	f.fail["GET /dns/zones"] = 500
+	f.records = map[string][]Record{}
+	f.mu.Unlock()
+	clock = clock.Add(time.Hour)
+	if err := c.Process(services); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a failed zone reload: records = %v, want %v", got, want)
+	}
 }

@@ -96,3 +96,19 @@ func TestIsAddressRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestCanBecome(t *testing.T) {
+	for _, tc := range []struct {
+		have, want string
+		ok         bool
+	}{
+		{"A", "A", true}, {"AAAA", "AAAA", true}, {"CNAME", "CNAME", true},
+		{"CNAME", "A", true}, {"CNAME", "AAAA", true}, {"A", "CNAME", true}, {"AAAA", "CNAME", true},
+		{"AAAA", "A", false}, {"A", "AAAA", false},
+		{"TXT", "A", false}, {"TXT", "CNAME", false}, {"MX", "CNAME", false},
+	} {
+		if got := CanBecome(tc.have, tc.want); got != tc.ok {
+			t.Errorf("CanBecome(%q, %q) = %v, want %v", tc.have, tc.want, got, tc.ok)
+		}
+	}
+}

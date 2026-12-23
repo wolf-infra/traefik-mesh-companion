@@ -16,8 +16,9 @@ type Config struct {
 	LogLevel string
 	DryRun   bool
 
-	SyncInterval time.Duration
-	Watcher      string // "docker" or "kubernetes"
+	SyncInterval      time.Duration
+	DNSResyncInterval time.Duration // 0 disables the periodic DNS resync
+	Watcher           string        // "docker" or "kubernetes"
 
 	Internal        Pipeline
 	External        Pipeline

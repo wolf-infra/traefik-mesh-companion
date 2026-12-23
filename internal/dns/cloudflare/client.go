@@ -28,19 +28,25 @@ type Client struct {
 	backoff time.Duration // first retry wait; zero in tests
 	zoneMap map[string]string
 
+	resync     time.Duration    // DNS_RESYNC_INTERVAL; 0 disables
+	now        func() time.Time // tests swap the clock
+	lastResync time.Time        // when zones were last loaded
+
 	lastHosts   map[string]bool
 	lastIgnored map[string]bool
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration) *Client {
 	cfCfg := LoadConfig()
 	if cfCfg == nil {
 		slog.Debug("Cloudflare configuration missing, skipping initialization")
 		return nil
 	}
 
-	return newClient(cfCfg, pipelineCfg, exec)
+	c := newClient(cfCfg, pipelineCfg, exec)
+	c.resync = resync
+	return c
 }
 
 // newClient builds a Client for the real API. The live contract test uses it too.
@@ -53,21 +59,32 @@ func newClient(cfCfg *Config, pipelineCfg *config.Pipeline, exec *core.Executor)
 		baseURL:     apiURL,
 		backoff:     time.Second,
 		zoneMap:     make(map[string]string),
+		now:         time.Now,
 	}
 }
 
 func (c *Client) Name() string { return "Cloudflare" }
 
 func (c *Client) Init() error {
+	if err := c.loadZones(); err != nil {
+		return err
+	}
+	c.lastResync = c.now()
+	slog.Info("Initialized Cloudflare Provider", "discovered_zones", len(c.zoneMap))
+	return nil
+}
+
+// loadZones replaces the zone map; on failure the previous one is kept.
+func (c *Client) loadZones() error {
 	zones, err := c.listZones(context.Background())
 	if err != nil {
 		return fmt.Errorf("failed to fetch zones from cloudflare: %w", err)
 	}
+	zoneMap := make(map[string]string, len(zones))
 	for _, z := range zones {
-		c.zoneMap[z.Name] = z.ID
+		zoneMap[z.Name] = z.ID
 	}
-
-	slog.Info("Initialized Cloudflare Provider", "discovered_zones", len(c.zoneMap))
+	c.zoneMap = zoneMap
 	return nil
 }
 
@@ -78,12 +95,24 @@ func (c *Client) Process(services []core.Service) error {
 
 	activeHosts, ignoredHosts := provider.SelectHosts(services, *c.pipelineCfg, "external")
 
-	// Compare state and trigger API calls only if changed
-	if !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
+	// Every DNS_RESYNC_INTERVAL, pick up new zones and sync even if nothing changed, so records
+	// edited or deleted by hand are repaired.
+	resync := c.resync > 0 && c.now().Sub(c.lastResync) >= c.resync
+	if resync {
+		slog.Debug("Periodic Cloudflare resync")
+		c.lastResync = c.now()
+		if err := c.loadZones(); err != nil {
+			slog.Warn("Failed to reload Cloudflare zones, keeping the previous list", "error", err)
+		}
+	}
+
+	// Otherwise, trigger API calls only if the hosts changed
+	if resync || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
 		err := c.Sync(activeHosts, ignoredHosts, c.cfCfg.Target, c.pipelineCfg.Cleanup)
 		if err == nil {
-			c.lastHosts = activeHosts
-			c.lastIgnored = ignoredHosts
+			c.lastHosts, c.lastIgnored = activeHosts, ignoredHosts
+		} else {
+			c.lastHosts, c.lastIgnored = nil, nil // retry on the next run, even if nothing changes
 		}
 		return err
 	}
@@ -140,20 +169,27 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 
 	var errs []error
 	for host := range activeHosts {
-		exists := false
+		correct, stale := false, ""
 		for _, rec := range records {
-			if rec.Name == host && provider.IsAddressRecord(rec.Type) {
-				exists = true
-				if rec.Content != target || rec.Type != recordType {
-					errs = append(errs, c.exec.Run("update Cloudflare record", func() error {
-						return c.editRecord(ctx, zoneID, rec.ID, desired(recordType, host, target))
-					}, "host", host, "target", target))
-				}
+			if rec.Name != host {
+				continue
+			}
+			if rec.Type == recordType && rec.Content == target {
+				correct = true
 				break
+			}
+			if stale == "" && provider.CanBecome(rec.Type, recordType) {
+				stale = rec.ID
 			}
 		}
 
-		if !exists {
+		switch {
+		case correct:
+		case stale != "":
+			errs = append(errs, c.exec.Run("update Cloudflare record", func() error {
+				return c.editRecord(ctx, zoneID, stale, desired(recordType, host, target))
+			}, "host", host, "target", target))
+		default:
 			errs = append(errs, c.exec.Run("create Cloudflare record", func() error {
 				return c.createRecord(ctx, zoneID, desired(recordType, host, target))
 			}, "host", host, "target", target))

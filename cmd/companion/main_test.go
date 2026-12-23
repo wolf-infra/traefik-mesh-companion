@@ -126,70 +126,71 @@ func TestBuildProcessors(t *testing.T) {
 		name      string
 		env       func(t *testing.T) map[string]string
 		wantNames []string
-		wantErr   bool
+		wantErr   string // substring of the error; "" means no error
 	}{
 		{"everything off", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none"}
-		}, nil, false},
-		{"NetBird configured", nbOK, []string{"NetBird"}, false},
-		{"NetBird selected but not configured is skipped", func(*testing.T) map[string]string {
-			return map[string]string{"INTERNAL_PROVIDER": "netbird"}
-		}, nil, false},
+		}, nil, ""},
+		{"NetBird configured", nbOK, []string{"NetBird"}, ""},
+		{"NetBird selected but not configured is an error", func(*testing.T) map[string]string {
+			return map[string]string{"INTERNAL_PROVIDER": "netbird", "NETBIRD_TARGET_IP": "10.0.0.1"}
+		}, nil, "NETBIRD_API_TOKEN"},
 		{"NetBird that cannot initialize is an error", func(t *testing.T) map[string]string {
 			env := nbOK(t)
 			env["NETBIRD_API_URL"] = fakeNetBird(t, http.StatusUnauthorized)
 			return env
-		}, nil, true},
+		}, nil, "netbird"},
 		{"unknown internal provider is skipped", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "adguard"}
-		}, nil, false},
-		{"Cloudflare selected but not configured is skipped", func(*testing.T) map[string]string {
-			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "cloudflare"}
-		}, nil, false},
+		}, nil, ""},
+		{"Cloudflare selected but not configured is an error", func(*testing.T) map[string]string {
+			// A misspelled token variable leaves CLOUDFLARE_API_TOKEN unset.
+			return map[string]string{"EXTERNAL_PROVIDER": "cloudflare", "CLOUDFLARE_TARGET_DOMAIN": "tunnel.example.net"}
+		}, nil, "CLOUDFLARE_API_TOKEN"},
 		{"Cloudflare that cannot initialize is an error", func(*testing.T) map[string]string {
 			// A token that is not a valid header value fails locally, before any network call.
 			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "cloudflare",
 				"CLOUDFLARE_API_TOKEN": "bad\ntoken", "CLOUDFLARE_TARGET_DOMAIN": "tunnel.example.net"}
-		}, nil, true},
+		}, nil, "cloudflare"},
 		{"unknown external provider is skipped", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "route53"}
-		}, nil, false},
+		}, nil, ""},
 		{"Gatus configured", func(t *testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "gatus", "GATUS_BRIDGE_URL": fakeGatus(t)}
-		}, []string{"Gatus Bridge"}, false},
+		}, []string{"Gatus Bridge"}, ""},
 		{"Gatus whose first sync fails is kept", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "gatus", "GATUS_BRIDGE_URL": "http://127.0.0.1:1"}
-		}, []string{"Gatus Bridge"}, false},
+		}, []string{"Gatus Bridge"}, ""},
 		{"Gatus selected but not configured is skipped (used to panic)", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "gatus"}
-		}, nil, false},
+		}, nil, ""},
 		{"Kuma configured", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma",
 				"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_COORDINATOR_URL": "http://127.0.0.1:1", "KUMA_COORDINATOR_TOKEN": "t"}
-		}, []string{"Uptime Kuma"}, false},
+		}, []string{"Uptime Kuma"}, ""},
 		{"Kuma remote client without a coordinator token fails", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma",
 				"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_COORDINATOR_URL": "http://127.0.0.1:1"}
-		}, nil, true},
+		}, nil, "KUMA_COORDINATOR_TOKEN"},
 		{"Kuma selected but not configured is skipped (used to panic)", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma"}
-		}, nil, false},
+		}, nil, ""},
 		{"unknown monitor provider is skipped", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "nagios"}
-		}, nil, false},
+		}, nil, ""},
 		{"several processors in order", func(t *testing.T) map[string]string {
 			env := nbOK(t)
 			env["MONITOR_PROVIDER"] = "gatus"
 			env["GATUS_BRIDGE_URL"] = fakeGatus(t)
 			return env
-		}, []string{"NetBird", "Gatus Bridge"}, false},
+		}, []string{"NetBird", "Gatus Bridge"}, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			setEnv(t, tc.env(t))
 			procs, err := buildProcessors(config.Load(), core.NewExecutor(true))
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
 			}
 			var names []string
 			for _, p := range procs {
@@ -236,7 +237,7 @@ func TestRunExitsOnStartupErrors(t *testing.T) {
 		{"kubernetes outside a cluster", func(*testing.T) map[string]string { return map[string]string{"WATCHER": "kubernetes"} }},
 		{"no processors", func(*testing.T) map[string]string { return map[string]string{"INTERNAL_PROVIDER": "none"} }},
 		{"a processor fails to initialize", func(t *testing.T) map[string]string {
-			return map[string]string{"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 500)}
+			return map[string]string{"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 500)}
 		}},
 	}
 	for _, tc := range tests {
@@ -252,7 +253,7 @@ func TestRunExitsOnStartupErrors(t *testing.T) {
 func TestRunServesHealthAndShutsDown(t *testing.T) {
 	setEnv(t, map[string]string{
 		"DRY_RUN": "true", "LOG_LEVEL": "error", "SYNC_INTERVAL": "1h",
-		"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
+		"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
 	})
 	addr := freeAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -286,7 +287,7 @@ func TestRunServesHealthAndShutsDown(t *testing.T) {
 func TestRunSurvivesAHealthPortConflict(t *testing.T) {
 	setEnv(t, map[string]string{
 		"LOG_LEVEL": "error", "SYNC_INTERVAL": "1h",
-		"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
+		"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

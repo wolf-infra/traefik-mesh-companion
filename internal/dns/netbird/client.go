@@ -27,12 +27,16 @@ type Client struct {
 	httpClient *http.Client
 	zoneMap    map[string]string
 
+	resync     time.Duration    // DNS_RESYNC_INTERVAL; 0 disables
+	now        func() time.Time // tests swap the clock
+	lastResync time.Time        // when zones were last loaded
+
 	lastHosts   map[string]bool
 	lastIgnored map[string]bool
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration) *Client {
 	nbCfg := LoadConfig()
 	if nbCfg == nil {
 		slog.Debug("NetBird configuration missing, skipping initialization")
@@ -45,22 +49,33 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
 		exec:        exec,
 		httpClient:  &http.Client{Timeout: 10 * time.Second},
 		zoneMap:     make(map[string]string),
+		resync:      resync,
+		now:         time.Now,
 	}
 }
 
 func (c *Client) Name() string { return "NetBird" }
 
 func (c *Client) Init() error {
+	if err := c.loadZones(); err != nil {
+		return err
+	}
+	c.lastResync = c.now()
+	slog.Info("Initialized NetBird Provider", "discovered_zones", len(c.zoneMap))
+	return nil
+}
+
+// loadZones replaces the zone map; on failure the previous one is kept.
+func (c *Client) loadZones() error {
 	var zones []Zone
 	if err := c.call(http.MethodGet, "/dns/zones", nil, &zones); err != nil {
 		return fmt.Errorf("listing NetBird zones: %w", err)
 	}
-
+	zoneMap := make(map[string]string, len(zones))
 	for _, z := range zones {
-		c.zoneMap[z.Name] = z.ID
+		zoneMap[z.Name] = z.ID
 	}
-
-	slog.Info("Initialized NetBird Provider", "discovered_zones", len(c.zoneMap))
+	c.zoneMap = zoneMap
 	return nil
 }
 
@@ -72,12 +87,24 @@ func (c *Client) Process(services []core.Service) error {
 
 	activeHosts, ignoredHosts := provider.SelectHosts(services, *c.pipelineCfg, "internal")
 
-	// Compare state and trigger API calls only if changed
-	if !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
+	// Every DNS_RESYNC_INTERVAL, pick up new zones and sync even if nothing changed, so records
+	// edited or deleted by hand are repaired.
+	resync := c.resync > 0 && c.now().Sub(c.lastResync) >= c.resync
+	if resync {
+		slog.Debug("Periodic NetBird resync")
+		c.lastResync = c.now()
+		if err := c.loadZones(); err != nil {
+			slog.Warn("Failed to reload NetBird zones, keeping the previous list", "error", err)
+		}
+	}
+
+	// Otherwise, trigger API calls only if the hosts changed
+	if resync || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
 		err := c.Sync(activeHosts, ignoredHosts, c.nbCfg.Target, c.pipelineCfg.Cleanup)
 		if err == nil {
-			c.lastHosts = activeHosts
-			c.lastIgnored = ignoredHosts
+			c.lastHosts, c.lastIgnored = activeHosts, ignoredHosts
+		} else {
+			c.lastHosts, c.lastIgnored = nil, nil // retry on the next run, even if nothing changes
 		}
 		return err
 	}
@@ -125,17 +152,24 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 
 	var errs []error
 	for host := range activeHosts {
-		exists := false
+		correct, stale := false, ""
 		for _, rec := range currentRecords {
-			if rec.Name == host && provider.IsAddressRecord(rec.Type) {
-				exists = true
-				if rec.Content != targetIP || rec.Type != "A" {
-					errs = append(errs, c.upsertRecord(http.MethodPut, rec.ID, host, targetIP, zoneID))
-				}
+			if rec.Name != host {
+				continue
+			}
+			if rec.Type == "A" && rec.Content == targetIP {
+				correct = true
 				break
 			}
+			if stale == "" && provider.CanBecome(rec.Type, "A") {
+				stale = rec.ID
+			}
 		}
-		if !exists {
+		switch {
+		case correct:
+		case stale != "":
+			errs = append(errs, c.upsertRecord(http.MethodPut, stale, host, targetIP, zoneID))
+		default:
 			errs = append(errs, c.upsertRecord(http.MethodPost, "", host, targetIP, zoneID))
 		}
 	}

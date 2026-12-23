@@ -51,6 +51,7 @@ func TestContractNetBirdLive(t *testing.T) {
 		exec:        core.NewExecutor(false),
 		httpClient:  &http.Client{Timeout: 30 * time.Second},
 		zoneMap:     map[string]string{},
+		now:         time.Now,
 	}
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)

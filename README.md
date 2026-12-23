@@ -159,11 +159,12 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SYNC_INTERVAL` | `1m` | How often services are rediscovered (container events and Kubernetes watches also trigger it). DNS providers only call their API when the set of discovered hosts changes, so a record edited by hand on the provider side is not repaired until a matching service changes or TMC restarts. |
+| `SYNC_INTERVAL` | `1m` | How often services are re-listed. DNS providers only call their API when the set of hosts changes. |
+| `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
 | `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
-| `INTERNAL_PROVIDER` | `netbird` | Provider for the internal network. Set to `none` to disable. |
+| `INTERNAL_PROVIDER` | `none` | Provider for the internal network (e.g., `netbird`). |
 | `INTERNAL_FILTER_LABEL` | *(none)* | Label to filter internal routers on. Unset = every router is internal. |
 | `INTERNAL_FILTER` | `traefik` | Value(s) of `INTERNAL_FILTER_LABEL` that select a router (only used when the label is set). |
 | `INTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned internal records. |
@@ -292,6 +293,8 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 ## Upgrading to 2.0
 
 * **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
+* **NetBird is no longer the default:** `INTERNAL_PROVIDER` now defaults to `none`. Set `INTERNAL_PROVIDER=netbird` to keep managing internal records in NetBird.
+* **Missing DNS credentials fail startup:** selecting `netbird` or `cloudflare` without its token and target now exits with an error naming the variables, instead of skipping the provider silently.
 
 ## 📦 Releases & Versioning
 

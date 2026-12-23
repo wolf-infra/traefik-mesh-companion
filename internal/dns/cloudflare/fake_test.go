@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -208,6 +209,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, target string, p config.P
 		zoneMap:     map[string]string{},
 		http:        srv.Client(),
 		baseURL:     srv.URL,
+		now:         time.Now,
 	}
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)

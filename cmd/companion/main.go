@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -141,8 +142,9 @@ func newSource(name string) (watcher.Source, error) {
 	}
 }
 
-// buildProcessors assembles the DNS pipelines and the monitor. A provider whose settings are
-// missing is skipped; one that is configured but cannot initialize is an error.
+// buildProcessors assembles the DNS pipelines and the monitor. A selected DNS provider whose
+// settings are missing, or that cannot initialize, is an error; a monitor with missing settings
+// is skipped.
 func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor, error) {
 	var processors []core.Processor
 
@@ -151,12 +153,14 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 		switch cfg.Internal.Provider {
 		case "netbird":
 			slog.Debug("Booting NetBird Provider (Internal)...")
-			if nb := netbird.New(&cfg.Internal, exec); nb != nil {
-				if err := nb.Init(); err != nil {
-					return nil, fmt.Errorf("netbird: %w", err)
-				}
-				processors = append(processors, nb)
+			nb := netbird.New(&cfg.Internal, exec, cfg.DNSResyncInterval)
+			if nb == nil {
+				return nil, errors.New("netbird: NETBIRD_API_TOKEN and NETBIRD_TARGET_IP must both be set")
 			}
+			if err := nb.Init(); err != nil {
+				return nil, fmt.Errorf("netbird: %w", err)
+			}
+			processors = append(processors, nb)
 		default:
 			slog.Warn("Unknown internal provider requested", "provider", cfg.Internal.Provider)
 		}
@@ -167,12 +171,14 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 		switch cfg.External.Provider {
 		case "cloudflare":
 			slog.Debug("Booting Cloudflare Provider (External)...")
-			if cf := cloudflare.New(&cfg.External, exec); cf != nil {
-				if err := cf.Init(); err != nil {
-					return nil, fmt.Errorf("cloudflare: %w", err)
-				}
-				processors = append(processors, cf)
+			cf := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval)
+			if cf == nil {
+				return nil, errors.New("cloudflare: CLOUDFLARE_API_TOKEN and CLOUDFLARE_TARGET_DOMAIN must both be set")
 			}
+			if err := cf.Init(); err != nil {
+				return nil, fmt.Errorf("cloudflare: %w", err)
+			}
+			processors = append(processors, cf)
 		default:
 			slog.Warn("Unknown external provider requested", "provider", cfg.External.Provider)
 		}
