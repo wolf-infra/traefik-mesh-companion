@@ -67,7 +67,7 @@ spec:
             - { name: EXTERNAL_CLEANUP, value: "false" }
             # Monitoring
             - { name: MONITOR_PROVIDER, value: none }           # "kuma" or "gatus"
-            - { name: KUMA_COORDINATOR_MODE, value: server }    # single replica: no coordinator peer
+            - { name: KUMA_AUTOSETUP, value: "true" }           # a fresh Kuma gets its admin from the Secret
           envFrom:
             - secretRef: { name: traefik-mesh-companion, optional: true }
           readinessProbe:   # fails while the API server is unreachable

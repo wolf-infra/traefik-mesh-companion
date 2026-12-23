@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
+  pull_request: # the containers only, when the Kuma or Gatus code or its client changes
+    paths:
+      - "internal/monitor/**"
+      - "go.mod"
+      - ".github/workflows/contract.yml"
 
 permissions:
   contents: read
@@ -14,13 +19,23 @@ permissions:
 jobs:
   spec:
     name: Provider specs
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: go test -tags contract -count=1 -v -run 'Contract.*Spec|TestHelpers' ./internal/contracttest/ ./internal/dns/...
+      - run: go test -tags contract -count=1 -v -run 'Contract.*Spec|TestHelpers|TestNotice' ./internal/contracttest/ ./internal/dns/...
+        env:
+          CONTRACT_NOTICES: ${{ runner.temp }}/notices # one Markdown file per deprecation or base URL change
+      - name: Keep deprecation notices for the report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notices
+          path: ${{ runner.temp }}/notices
+          if-no-files-found: ignore
 
   services:
     name: Uptime Kuma and gatus-api-bridge
@@ -45,11 +60,13 @@ jobs:
       - run: go test -tags contract -count=1 -v -run 'ContractKuma|ContractGatus' ./internal/monitor/...
         env:
           CONTRACT_KUMA_URL: http://127.0.0.1:3001
+          CONTRACT_KUMA_FRESH: "true" # a new container: the autosetup test must see the setup run
           CONTRACT_GATUS_BRIDGE_URL: http://127.0.0.1:8090
           CONTRACT_GATUS_API_KEY: tmc-ci
 
   live:
     name: Live provider accounts
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment: contract
     steps:
@@ -82,6 +99,34 @@ jobs:
     permissions:
       issues: write
     steps:
+      - name: Download deprecation notices
+        uses: actions/download-artifact@v4
+        continue-on-error: true # no notices: only the generic issue below
+        with:
+          name: notices
+          path: notices
+      - name: Open or update one issue per deprecation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          shopt -s nullglob
+          files=(notices/*.md)
+          [ ${#files[@]} -eq 0 ] && exit 0
+          gh label create deprecation --color D93F0B --description "A provider deprecates something TMC uses" --force
+          for f in "${files[@]}"; do
+            title=$(head -n 1 "$f")
+            body="$(tail -n +3 "$f")
+
+          Run: $RUN_URL"
+            existing=$(gh issue list --state open --label deprecation --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --body "Still deprecated in this week's spec: $RUN_URL"
+            else
+              gh issue create --title "$title" --label deprecation --label contract-tests --body "$body"
+            fi
+          done
       - name: Open or update the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}

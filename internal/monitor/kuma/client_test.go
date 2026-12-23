@@ -2,6 +2,11 @@ package kuma
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -88,6 +93,80 @@ func TestDialKumaSuccess(t *testing.T) {
 	if gotURL != "http://kuma:3001" || gotOpts != 1 {
 		t.Errorf("constructor called with url=%q and %d options, want the URL and a connect timeout", gotURL, gotOpts)
 	}
+}
+
+func TestDialKumaAutosetup(t *testing.T) {
+	setupRequired := errors.New("server does require setup, but autosetup is disabled")
+	tests := []struct {
+		name      string
+		firstErr  error // what the plain login returns
+		wantCalls []int // options passed on each call: 1 = connect timeout, 2 = + WithAutosetup
+		wantErr   bool
+	}{
+		{"set up already: one plain login", nil, []int{1}, false},
+		{"not set up: login, then setup", setupRequired, []int{1, 2}, false},
+		{"wrong password: no setup", kumaClient.ErrInvalidCredentials, []int{1}, true},
+		{"timeout: no setup", fmt.Errorf("wait for ready: %w", context.DeadlineExceeded), []int{1}, true},
+		{"unreachable: no setup", &net.OpError{Op: "dial", Err: errors.New("refused")}, []int{1}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			old := newKumaClient
+			t.Cleanup(func() { newKumaClient = old })
+			var calls []int
+			newKumaClient = func(ctx context.Context, url, u, p string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
+				calls = append(calls, len(opts))
+				if len(calls) == 1 && tc.firstErr != nil {
+					return nil, tc.firstErr
+				}
+				return fakeKumaConstructor(ctx, url, u, p, opts...)
+			}
+			api, err := dialKumaAutosetup(context.Background(), "http://kuma:3001", "u", "p")
+			if (err != nil) != tc.wantErr || (err == nil) != (api != nil) {
+				t.Errorf("dialKumaAutosetup() = %v, %v; want error %v", api, err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(calls, tc.wantCalls) {
+				t.Errorf("constructor calls (options each) = %v, want %v", calls, tc.wantCalls)
+			}
+		})
+	}
+
+	t.Run("a fresh 2.x asking for its database goes straight to the setup", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/entry-page" {
+				_, _ = w.Write([]byte(`{"type":"setup-database"}`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+		old := newKumaClient
+		t.Cleanup(func() { newKumaClient = old })
+		var calls []int
+		newKumaClient = func(ctx context.Context, url, u, p string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
+			calls = append(calls, len(opts))
+			return fakeKumaConstructor(ctx, url, u, p, opts...)
+		}
+		if _, err := dialKumaAutosetup(context.Background(), srv.URL, "u", "p"); err != nil || !reflect.DeepEqual(calls, []int{2}) {
+			t.Errorf("err = %v, constructor calls = %v, want a single setup [2]", err, calls)
+		}
+	})
+
+	t.Run("New uses it only when KUMA_AUTOSETUP is on", func(t *testing.T) {
+		old := newKumaClient
+		t.Cleanup(func() { newKumaClient = old })
+		for _, on := range []string{"false", "true"} {
+			var opts atomic.Int32
+			newKumaClient = func(ctx context.Context, url, u, p string, o ...kumaClient.Option) (*kumaClient.Client, error) {
+				opts.Store(int32(len(o)))
+				return nil, errors.New("server does require setup, but autosetup is disabled")
+			}
+			setEnv(t, map[string]string{"KUMA_URL": "http://kuma", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_AUTOSETUP": on})
+			c := New(nil)
+			waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return !c.connecting })
+			if want := map[string]int32{"false": 1, "true": 2}[on]; opts.Load() != want {
+				t.Errorf("KUMA_AUTOSETUP=%s: last dial had %d options, want %d", on, opts.Load(), want)
+			}
+		}
+	})
 }
 
 func TestEnsureConnected(t *testing.T) {
