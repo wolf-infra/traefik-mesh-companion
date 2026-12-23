@@ -33,11 +33,11 @@ func cname(id, name, content string) fakeRecord {
 }
 
 func TestNew(t *testing.T) {
-	t.Run("missing config returns nil", func(t *testing.T) {
+	t.Run("missing config is an error", func(t *testing.T) {
 		t.Setenv("CLOUDFLARE_API_TOKEN", "")
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", "")
-		if c := New(&config.Pipeline{}, nil, 0); c != nil {
-			t.Errorf("New() = %+v, want nil", c)
+		if c, err := New(&config.Pipeline{}, nil, 0); c != nil || err == nil {
+			t.Errorf("New() = %+v, %v; want an error", c, err)
 		}
 	})
 	t.Run("valid config builds a client", func(t *testing.T) {
@@ -45,9 +45,9 @@ func TestNew(t *testing.T) {
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", tunnel)
 		exec := core.NewExecutor(true)
 		p := &config.Pipeline{}
-		c := New(p, exec, time.Hour)
-		if c == nil {
-			t.Fatal("New() = nil")
+		c, err := New(p, exec, time.Hour)
+		if err != nil {
+			t.Fatalf("New() = %v", err)
 		}
 		if c.pipelineCfg != p || c.exec != exec || c.zoneMap == nil || c.cfCfg.Target != tunnel || c.resync != time.Hour || c.now == nil {
 			t.Errorf("client not wired: %+v", c)

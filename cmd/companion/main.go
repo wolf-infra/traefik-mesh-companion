@@ -1,8 +1,8 @@
 package main
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -27,18 +27,23 @@ import (
 // Version is injected during the Docker build process via ldflags
 var Version = "dev"
 
-// setupLogger translates the string config into a global slog instance.
-func setupLogger(level string) {
+// setupLogger installs the global slog instance at LOG_LEVEL. An unknown level is an error; the
+// logger is then left at info so the error can still be reported.
+func setupLogger(level string) error {
 	var slogLevel slog.Level
+	var err error
 	switch strings.ToLower(level) {
 	case "debug":
 		slogLevel = slog.LevelDebug
+	case "", "info":
+		slogLevel = slog.LevelInfo
 	case "warn", "warning":
 		slogLevel = slog.LevelWarn
 	case "error":
 		slogLevel = slog.LevelError
 	default:
 		slogLevel = slog.LevelInfo
+		err = fmt.Errorf("unknown LOG_LEVEL %q (expected debug, info, warn or error)", level)
 	}
 
 	opts := &slog.HandlerOptions{
@@ -47,6 +52,7 @@ func setupLogger(level string) {
 
 	handler := slog.NewTextHandler(os.Stdout, opts)
 	slog.SetDefault(slog.New(handler))
+	return err
 }
 
 func main() {
@@ -74,10 +80,21 @@ func run(ctx context.Context, args []string, healthAddr string) int {
 	}
 
 	// --- Global Setup ---
-	cfg := config.Load()
-	setupLogger(cfg.LogLevel)
+	// The logger comes first, so everything config loading logs uses its level and format.
+	logLevel := os.Getenv("LOG_LEVEL")
+	if err := setupLogger(logLevel); err != nil {
+		slog.Error("Invalid configuration", "error", err)
+		return 1
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		slog.Error("Invalid configuration", "error", err)
+		return 1
+	}
 
-	slog.Info("Starting Traefik Mesh Companion", "version", Version, "watcher", cfg.Watcher, "log_level", cfg.LogLevel)
+	slog.Info("Starting Traefik Mesh Companion", "version", Version, "watcher", cfg.Watcher,
+		"log_level", cmp.Or(logLevel, "info"), "dry_run", cfg.DryRun, "sync_interval", cfg.SyncInterval,
+		"dns_resync_interval", cfg.DNSResyncInterval)
 
 	if cfg.DryRun {
 		slog.Warn("DRY RUN MODE ENABLED. No remote state will be altered.")
@@ -97,7 +114,7 @@ func run(ctx context.Context, args []string, healthAddr string) int {
 		return 1
 	}
 	if len(processors) == 0 {
-		slog.Error("No processors enabled or configured correctly. Please check your environment variables.")
+		slog.Error("Nothing to do: set at least one of INTERNAL_PROVIDER, EXTERNAL_PROVIDER or MONITOR_PROVIDER")
 		return 1
 	}
 
@@ -153,69 +170,49 @@ func newSource(name string) (watcher.Source, error) {
 	}
 }
 
-// buildProcessors assembles the DNS pipelines and the monitor. A selected DNS provider whose
-// settings are missing, or that cannot initialize, is an error; a monitor with missing settings
-// is skipped.
+// buildProcessors assembles the DNS pipelines and the monitor. config.Load has already rejected
+// unknown provider names; a selected provider whose settings are missing or invalid, or a DNS
+// provider that cannot initialize, is an error.
 func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor, error) {
 	var processors []core.Processor
 
-	// Internal Pipeline (DNS)
-	if cfg.Internal.Enabled {
-		switch cfg.Internal.Provider {
-		case "netbird":
-			slog.Debug("Booting NetBird Provider (Internal)...")
-			nb := netbird.New(&cfg.Internal, exec, cfg.DNSResyncInterval)
-			if nb == nil {
-				return nil, errors.New("netbird: NETBIRD_API_TOKEN and NETBIRD_TARGET_IP must both be set")
-			}
-			if err := nb.Init(); err != nil {
-				return nil, fmt.Errorf("netbird: %w", err)
-			}
-			processors = append(processors, nb)
-		default:
-			slog.Warn("Unknown internal provider requested", "provider", cfg.Internal.Provider)
+	if cfg.Internal.Provider == "netbird" {
+		nb, err := netbird.New(&cfg.Internal, exec, cfg.DNSResyncInterval)
+		if err == nil {
+			err = nb.Init()
 		}
+		if err != nil {
+			return nil, fmt.Errorf("netbird: %w", err)
+		}
+		processors = append(processors, nb)
 	}
 
-	// External Pipeline (DNS)
-	if cfg.External.Enabled {
-		switch cfg.External.Provider {
-		case "cloudflare":
-			slog.Debug("Booting Cloudflare Provider (External)...")
-			cf := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval)
-			if cf == nil {
-				return nil, errors.New("cloudflare: CLOUDFLARE_API_TOKEN and CLOUDFLARE_TARGET_DOMAIN must both be set")
-			}
-			if err := cf.Init(); err != nil {
-				return nil, fmt.Errorf("cloudflare: %w", err)
-			}
-			processors = append(processors, cf)
-		default:
-			slog.Warn("Unknown external provider requested", "provider", cfg.External.Provider)
+	if cfg.External.Provider == "cloudflare" {
+		cf, err := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval)
+		if err == nil {
+			err = cf.Init()
 		}
+		if err != nil {
+			return nil, fmt.Errorf("cloudflare: %w", err)
+		}
+		processors = append(processors, cf)
 	}
 
-	// Monitoring. New returns a nil *Client when its settings are missing; checking before the
-	// interface assignment keeps a typed nil out of monitorClient.
+	// Assigned only on success, so a typed nil never ends up in monitorClient.
 	var monitorClient monitor.Provider
 	switch cfg.MonitorProvider {
 	case "gatus":
-		slog.Debug("Booting Gatus Provider...")
-		if g := gatus.New(exec); g != nil {
-			monitorClient = g
+		g, err := gatus.New(exec)
+		if err != nil {
+			return nil, fmt.Errorf("gatus: %w", err)
 		}
+		monitorClient = g
 	case "kuma":
-		slog.Debug("Booting Uptime Kuma Provider...")
-		if err := kuma.CheckConfig(); err != nil {
+		k, err := kuma.New(exec)
+		if err != nil {
 			return nil, fmt.Errorf("kuma: %w", err)
 		}
-		if k := kuma.New(exec); k != nil {
-			monitorClient = k
-		}
-	case "none":
-		slog.Debug("No monitoring provider requested.")
-	default:
-		slog.Warn("Unknown monitoring provider requested", "provider", cfg.MonitorProvider)
+		monitorClient = k
 	}
 
 	if monitorClient != nil {
@@ -223,8 +220,6 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 			slog.Warn("Initial monitor sync failed, continuing anyway", "error", err, "provider", cfg.MonitorProvider)
 		}
 		processors = append(processors, monitorClient)
-	} else if cfg.MonitorProvider == "gatus" || cfg.MonitorProvider == "kuma" {
-		slog.Warn("Monitoring provider requested but not configured, skipping", "provider", cfg.MonitorProvider)
 	}
 
 	return processors, nil

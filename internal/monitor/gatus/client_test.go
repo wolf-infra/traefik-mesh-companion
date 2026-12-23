@@ -23,17 +23,18 @@ var (
 )
 
 func TestNew(t *testing.T) {
-	t.Run("missing config returns nil", func(t *testing.T) {
+	t.Run("missing config is an error", func(t *testing.T) {
 		t.Setenv("GATUS_BRIDGE_URL", "")
-		if c := New(nil); c != nil {
-			t.Errorf("New() = %+v, want nil", c)
+		if c, err := New(nil); c != nil || err == nil {
+			t.Errorf("New() = %+v, %v; want an error", c, err)
 		}
 	})
 	t.Run("valid config builds a client", func(t *testing.T) {
 		t.Setenv("GATUS_BRIDGE_URL", "http://bridge:8080")
+		t.Setenv("GATUS_AUTO_ENABLE", "")
 		exec := core.NewExecutor(true)
-		c := New(exec)
-		if c == nil || c.exec != exec || c.http == nil || c.tracked == nil || c.cfg.BridgeURL != "http://bridge:8080" {
+		c, err := New(exec)
+		if err != nil || c.exec != exec || c.http == nil || c.tracked == nil || c.cfg.BridgeURL != "http://bridge:8080" {
 			t.Errorf("client not wired: %+v", c)
 		}
 	})

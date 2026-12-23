@@ -8,6 +8,10 @@ Uptime Kuma (monitoring) are the reference implementations.
    wired in `buildProcessors` (`cmd/companion/main.go`) and documented in the README.
    - Reuse the shared helpers: `provider.SelectHosts`, `GroupByZone`, `IsAddressRecord` for DNS,
      and `monitor.Routers`, `monitor.URL` for monitors.
+   - `LoadConfig` returns an error naming the variable when a setting is missing or unreadable
+     (read booleans, numbers and durations with `config.Env`), and `New` returns it, so a
+     selected provider never starts half-configured. `New` logs one INFO line with the
+     effective settings, never secrets.
    - Only touch what TMC owns (target match, a comment/description tag, or a TXT registry).
    - `DRY_RUN` writes nothing; `Process` returns errors so a failed sync is retried.
 2. **Fake-API tests** (`fake_test.go` + `client_test.go`): an in-memory fake that behaves like the

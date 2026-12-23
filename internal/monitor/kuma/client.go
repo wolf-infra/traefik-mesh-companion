@@ -10,6 +10,7 @@ import (
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
+	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	meshmonitor "github.com/wolf-361/traefik-mesh-companion/internal/monitor"
 )
@@ -35,14 +36,16 @@ type Client struct {
 	lost       atomic.Bool // the coordinator saw the connection drop: the next cycle reconnects
 }
 
-func New(exec *core.Executor) *Client {
-	cfg := LoadConfig()
-	if cfg == nil {
-		slog.Debug("Uptime Kuma Client config not found, skipping initialization")
-		return nil
+func New(exec *core.Executor) (*Client, error) {
+	cfg, err := LoadConfig()
+	if err != nil {
+		return nil, err
 	}
+	slog.Info("Monitoring enabled", "provider", "kuma", "url", config.Redact(cfg.URL),
+		"username", cfg.Username, "auto_enable", cfg.AutoEnable, "autosetup", cfg.Autosetup,
+		"coordinator", cfg.coordinatorRole(), "global_status_page", cfg.GlobalStatusPageSlug)
 
-	return newClient(cfg, exec)
+	return newClient(cfg, exec), nil
 }
 
 // newClient builds a Client from cfg and starts connecting. The contract test uses it too, so

@@ -20,13 +20,17 @@ import (
 
 // appEnv lists every variable run() reads, so each test starts from a clean slate.
 var appEnv = []string{
-	"LOG_LEVEL", "DRY_RUN", "SYNC_INTERVAL", "WATCHER", "MONITOR_PROVIDER",
+	"LOG_LEVEL", "DRY_RUN", "SYNC_INTERVAL", "DNS_RESYNC_INTERVAL", "WATCHER", "MONITOR_PROVIDER",
 	"INTERNAL_PROVIDER", "INTERNAL_FILTER_LABEL", "INTERNAL_FILTER", "INTERNAL_CLEANUP",
 	"EXTERNAL_PROVIDER", "EXTERNAL_FILTER_LABEL", "EXTERNAL_FILTER", "EXTERNAL_CLEANUP",
 	"NETBIRD_API_TOKEN", "NETBIRD_TARGET_IP", "NETBIRD_API_URL",
 	"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_TARGET_DOMAIN",
 	"GATUS_BRIDGE_URL", "GATUS_API_KEY", "GATUS_AUTO_ENABLE", "GATUS_OWNER",
-	"KUMA_URL", "KUMA_USERNAME", "KUMA_PASSWORD", "KUMA_COORDINATOR_MODE", "KUMA_COORDINATOR_URL", "KUMA_COORDINATOR_TOKEN",
+	"KUMA_URL", "KUMA_USERNAME", "KUMA_PASSWORD", "KUMA_AUTO_ENABLE", "KUMA_AUTOSETUP",
+	"KUMA_COORDINATOR_MODE", "KUMA_COORDINATOR_URL", "KUMA_COORDINATOR_PORT", "KUMA_COORDINATOR_TOKEN",
+	"KUMA_GLOBAL_STATUS_PAGE", "KUMA_GLOBAL_STATUS_PAGE_DOMAIN", "KUMA_DEFAULT_TAGS",
+	"KUMA_DEFAULT_INTERVAL", "KUMA_DEFAULT_MAX_RETRIES", "KUMA_DEFAULT_RETRY_INTERVAL",
+	"KUMA_DEFAULT_MAX_REDIRECTS", "KUMA_DEFAULT_ACCEPTED_STATUS_CODES",
 	"KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT",
 }
 
@@ -86,11 +90,12 @@ func TestSetupLogger(t *testing.T) {
 		{"warning", slog.LevelWarn, nil},
 		{"error", slog.LevelError, nil},
 		{"", slog.LevelInfo, nil},
-		{"verbose", slog.LevelInfo, nil},
 	}
 	ctx := context.Background()
 	for _, tc := range tests {
-		setupLogger(tc.level)
+		if err := setupLogger(tc.level); err != nil {
+			t.Errorf("%q: %v", tc.level, err)
+		}
 		l := slog.Default()
 		if !l.Enabled(ctx, tc.lowest) {
 			t.Errorf("%q: level %v should be enabled", tc.level, tc.lowest)
@@ -98,6 +103,15 @@ func TestSetupLogger(t *testing.T) {
 		if l.Enabled(ctx, tc.lowest-1) {
 			t.Errorf("%q: level %v should be disabled", tc.level, tc.lowest-1)
 		}
+	}
+
+	// An unknown level is an error, with the logger left at info to report it.
+	err := setupLogger("verbose")
+	if want := `unknown LOG_LEVEL "verbose" (expected debug, info, warn or error)`; err == nil || err.Error() != want {
+		t.Errorf("verbose: err = %v, want %q", err, want)
+	}
+	if l := slog.Default(); !l.Enabled(ctx, slog.LevelInfo) || l.Enabled(ctx, slog.LevelDebug) {
+		t.Error("verbose: logger should be left at info")
 	}
 }
 
@@ -141,9 +155,9 @@ func TestBuildProcessors(t *testing.T) {
 			env["NETBIRD_API_URL"] = fakeNetBird(t, http.StatusUnauthorized)
 			return env
 		}, nil, "netbird"},
-		{"unknown internal provider is skipped", func(*testing.T) map[string]string {
-			return map[string]string{"INTERNAL_PROVIDER": "adguard"}
-		}, nil, ""},
+		{"NetBird with a non-IPv4 target is an error", func(*testing.T) map[string]string {
+			return map[string]string{"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "fd00::1"}
+		}, nil, `netbird: NETBIRD_TARGET_IP="fd00::1" is not an IPv4 address`},
 		{"Cloudflare selected but not configured is an error", func(*testing.T) map[string]string {
 			// A misspelled token variable leaves CLOUDFLARE_API_TOKEN unset.
 			return map[string]string{"EXTERNAL_PROVIDER": "cloudflare", "CLOUDFLARE_TARGET_DOMAIN": "tunnel.example.net"}
@@ -153,18 +167,15 @@ func TestBuildProcessors(t *testing.T) {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "cloudflare",
 				"CLOUDFLARE_API_TOKEN": "bad\ntoken", "CLOUDFLARE_TARGET_DOMAIN": "tunnel.example.net"}
 		}, nil, "cloudflare"},
-		{"unknown external provider is skipped", func(*testing.T) map[string]string {
-			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "route53"}
-		}, nil, ""},
 		{"Gatus configured", func(t *testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "gatus", "GATUS_BRIDGE_URL": fakeGatus(t)}
 		}, []string{"Gatus Bridge"}, ""},
 		{"Gatus whose first sync fails is kept", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "gatus", "GATUS_BRIDGE_URL": "http://127.0.0.1:1"}
 		}, []string{"Gatus Bridge"}, ""},
-		{"Gatus selected but not configured is skipped (used to panic)", func(*testing.T) map[string]string {
+		{"Gatus selected but not configured is an error", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "gatus"}
-		}, nil, ""},
+		}, nil, "gatus: GATUS_BRIDGE_URL must be set"},
 		{"Kuma configured", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma",
 				"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_COORDINATOR_URL": "http://127.0.0.1:1", "KUMA_COORDINATOR_TOKEN": "t"}
@@ -173,12 +184,9 @@ func TestBuildProcessors(t *testing.T) {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma",
 				"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_COORDINATOR_URL": "http://127.0.0.1:1"}
 		}, nil, "KUMA_COORDINATOR_TOKEN"},
-		{"Kuma selected but not configured is skipped (used to panic)", func(*testing.T) map[string]string {
+		{"Kuma selected but not configured is an error", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma"}
-		}, nil, ""},
-		{"unknown monitor provider is skipped", func(*testing.T) map[string]string {
-			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "nagios"}
-		}, nil, ""},
+		}, nil, "kuma: KUMA_URL, KUMA_USERNAME and KUMA_PASSWORD must all be set"},
 		{"several processors in order", func(t *testing.T) map[string]string {
 			env := nbOK(t)
 			env["MONITOR_PROVIDER"] = "gatus"
@@ -189,7 +197,11 @@ func TestBuildProcessors(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			setEnv(t, tc.env(t))
-			procs, err := buildProcessors(config.Load(), core.NewExecutor(true))
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			procs, err := buildProcessors(cfg, core.NewExecutor(true))
 			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want %q", err, tc.wantErr)
 			}
@@ -234,6 +246,10 @@ func TestRunExitsOnStartupErrors(t *testing.T) {
 		name string
 		env  func(t *testing.T) map[string]string
 	}{
+		{"unknown log level", func(*testing.T) map[string]string { return map[string]string{"LOG_LEVEL": "verbose"} }},
+		{"unknown provider", func(*testing.T) map[string]string { return map[string]string{"INTERNAL_PROVIDER": "adguard"} }},
+		{"unreadable boolean", func(*testing.T) map[string]string { return map[string]string{"INTERNAL_CLEANUP": "yes"} }},
+		{"unreadable duration", func(*testing.T) map[string]string { return map[string]string{"SYNC_INTERVAL": "60"} }},
 		{"unknown watcher", func(*testing.T) map[string]string { return map[string]string{"WATCHER": "podman"} }},
 		{"kubernetes outside a cluster", func(*testing.T) map[string]string { return map[string]string{"WATCHER": "kubernetes"} }},
 		{"no processors", func(*testing.T) map[string]string { return map[string]string{"INTERNAL_PROVIDER": "none"} }},

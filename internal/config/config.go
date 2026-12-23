@@ -3,20 +3,23 @@ package config
 import (
 	"log/slog"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
 
-// Load reads the core environment variables.
-func Load() *Config {
+// Load reads the core environment variables. A value it cannot read is an error naming the
+// variable, never a silent fallback to the default.
+func Load() (*Config, error) {
+	env := &Env{}
 	cfg := &Config{
-		LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
 		DryRun:            parseDryRun(os.Getenv("DRY_RUN")),
-		SyncInterval:      parseDuration(os.Getenv("SYNC_INTERVAL"), 1*time.Minute),
-		DNSResyncInterval: parseResync(os.Getenv("DNS_RESYNC_INTERVAL")),
+		SyncInterval:      env.Duration("SYNC_INTERVAL", 1*time.Minute),
+		DNSResyncInterval: env.Duration("DNS_RESYNC_INTERVAL", time.Hour), // 0 disables
 		MonitorProvider:   strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
 		Watcher:           strings.ToLower(getEnvOrDefault("WATCHER", "docker")),
+	}
+	if cfg.SyncInterval == 0 { // the watcher's ticker panics on it
+		env.Fail("SYNC_INTERVAL must be greater than 0")
 	}
 
 	// Internal: every router by default (set INTERNAL_FILTER_LABEL to filter).
@@ -29,31 +32,30 @@ func Load() *Config {
 	cfg.Internal = Pipeline{
 		Provider:    strings.ToLower(getEnvOrDefault("INTERNAL_PROVIDER", "none")),
 		FilterLabel: os.Getenv("INTERNAL_FILTER_LABEL"),
-		FilterValue: getEnvOrDefault("INTERNAL_FILTER", "traefik"),
-		Cleanup:     strings.ToLower(os.Getenv("INTERNAL_CLEANUP")) == "true",
+		FilterValue: os.Getenv("INTERNAL_FILTER"),
+		Cleanup:     env.Bool("INTERNAL_CLEANUP", false),
 	}
-	cfg.Internal.Enabled = cfg.Internal.Provider != "none"
+	// A value without a label would be ignored, a label without a value would select every router.
+	if (cfg.Internal.FilterLabel == "") != (cfg.Internal.FilterValue == "") {
+		env.Fail("INTERNAL_FILTER_LABEL and INTERNAL_FILTER must be set together")
+	}
 
 	cfg.External = Pipeline{
 		Provider:    strings.ToLower(getEnvOrDefault("EXTERNAL_PROVIDER", "none")),
 		FilterLabel: getEnvOrDefault("EXTERNAL_FILTER_LABEL", externalLabel),
 		FilterValue: getEnvOrDefault("EXTERNAL_FILTER", externalValue),
-		Cleanup:     strings.ToLower(os.Getenv("EXTERNAL_CLEANUP")) == "true",
+		Cleanup:     env.Bool("EXTERNAL_CLEANUP", false),
 	}
-	cfg.External.Enabled = cfg.External.Provider != "none"
 
-	// --- LOG THE FINAL CORE CONFIG ---
-	slog.Debug("Core Configuration Loaded",
-		"watcher", cfg.Watcher,
-		"monitor_provider", cfg.MonitorProvider,
-		"internal_provider", cfg.Internal.Provider,
-		"external_provider", cfg.External.Provider,
-		"dry_run", cfg.DryRun,
-		"sync_interval", cfg.SyncInterval,
-		"dns_resync_interval", cfg.DNSResyncInterval,
-	)
+	// Checked here, before any provider starts, so a typo fails without side effects.
+	env.OneOf("INTERNAL_PROVIDER", cfg.Internal.Provider, "netbird", "none")
+	env.OneOf("EXTERNAL_PROVIDER", cfg.External.Provider, "cloudflare", "none")
+	env.OneOf("MONITOR_PROVIDER", cfg.MonitorProvider, "kuma", "gatus", "none")
 
-	return cfg
+	if err := env.Err(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 func getEnvOrDefault(key, fallback string) string {
@@ -63,30 +65,13 @@ func getEnvOrDefault(key, fallback string) string {
 	return fallback
 }
 
-// parseDuration returns raw as a positive duration, or fallback. Zero and negative values are
-// rejected: the watcher's ticker panics on them.
-func parseDuration(raw string, fallback time.Duration) time.Duration {
-	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
-		return d
-	}
-	return fallback
-}
-
-// parseResync reads DNS_RESYNC_INTERVAL: a duration, 0 to disable, 1h when unset or invalid.
-func parseResync(raw string) time.Duration {
-	if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
-		return d
-	}
-	return time.Hour
-}
-
-// parseDryRun accepts what strconv.ParseBool does (1, t, true, 0, f, false, ...). Anything else
-// it cannot read, such as "yes", fails safe into dry run instead of quietly running live.
+// parseDryRun reads DRY_RUN with ParseBool. Unlike every other boolean, a value it cannot read
+// (such as "yes") does not stop startup: it fails safe into dry run instead of running live.
 func parseDryRun(v string) bool {
 	if v == "" {
 		return false
 	}
-	on, err := strconv.ParseBool(v)
+	on, err := ParseBool(v)
 	if err != nil {
 		slog.Warn("DRY_RUN is not a boolean, staying in dry run", "value", v)
 		return true

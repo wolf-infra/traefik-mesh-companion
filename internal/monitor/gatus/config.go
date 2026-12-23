@@ -1,8 +1,10 @@
 package gatus
 
 import (
-	"log/slog"
+	"errors"
 	"os"
+
+	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 )
 
 type Config struct {
@@ -13,19 +15,16 @@ type Config struct {
 	Owner string
 }
 
-func LoadConfig() *Config {
+// LoadConfig fetches Gatus variables and fails when one is missing or unreadable.
+func LoadConfig() (*Config, error) {
 	url := os.Getenv("GATUS_BRIDGE_URL")
-	apiKey := os.Getenv("GATUS_API_KEY")
-
-	slog.Debug("Raw Gatus Environment Variables",
-		"bridge_url", url,
-		"api_key_length", len(apiKey),
-		"auto_enable", os.Getenv("GATUS_AUTO_ENABLE"),
-		"owner", os.Getenv("GATUS_OWNER"),
-	)
-
 	if url == "" {
-		return nil
+		return nil, errors.New("GATUS_BRIDGE_URL must be set")
+	}
+	env := &config.Env{}
+	autoEnable := env.Bool("GATUS_AUTO_ENABLE", false)
+	if err := env.Err(); err != nil {
+		return nil, err
 	}
 	owner := os.Getenv("GATUS_OWNER")
 	if owner == "" {
@@ -33,8 +32,8 @@ func LoadConfig() *Config {
 	}
 	return &Config{
 		BridgeURL:  url,
-		APIKey:     apiKey,
-		AutoEnable: os.Getenv("GATUS_AUTO_ENABLE") == "true",
+		APIKey:     os.Getenv("GATUS_API_KEY"),
+		AutoEnable: autoEnable,
 		Owner:      owner,
-	}
+	}, nil
 }
