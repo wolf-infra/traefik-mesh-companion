@@ -188,7 +188,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 	}
 
 	if cfg.External.Provider == "cloudflare" {
-		cf, err := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval)
+		cf, err := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval, cfg.DNSOwner)
 		if err == nil {
 			err = cf.Init()
 		}

@@ -65,6 +65,7 @@ spec:
             - { name: EXTERNAL_PROVIDER, value: none }          # "cloudflare" to enable
             - { name: CLOUDFLARE_TARGET_DOMAIN, value: your-tunnel-uuid.cfargotunnel.com }
             - { name: EXTERNAL_CLEANUP, value: "false" }
+            - { name: DNS_OWNER, value: traefik-mesh-companion } # distinct per instance sharing a zone
             # Monitoring
             - { name: MONITOR_PROVIDER, value: none }           # "kuma" or "gatus"
             - { name: KUMA_AUTOSETUP, value: "true" }           # a fresh Kuma gets its admin from the Secret

@@ -24,6 +24,7 @@ type Config struct {
 
 	SyncInterval      time.Duration
 	DNSResyncInterval time.Duration // 0 disables the periodic DNS resync
+	DNSOwner          string        // marks the DNS records this instance manages
 	Watcher           string        // "docker" or "kubernetes"
 
 	Internal        Pipeline

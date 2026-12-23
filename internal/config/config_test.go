@@ -7,7 +7,7 @@ import (
 
 // coreEnv lists every variable Load reads.
 var coreEnv = []string{
-	"DRY_RUN", "SYNC_INTERVAL", "DNS_RESYNC_INTERVAL", "WATCHER", "MONITOR_PROVIDER",
+	"DRY_RUN", "SYNC_INTERVAL", "DNS_RESYNC_INTERVAL", "DNS_OWNER", "WATCHER", "MONITOR_PROVIDER",
 	"INTERNAL_PROVIDER", "INTERNAL_FILTER_LABEL", "INTERNAL_FILTER", "INTERNAL_CLEANUP",
 	"EXTERNAL_PROVIDER", "EXTERNAL_FILTER_LABEL", "EXTERNAL_FILTER", "EXTERNAL_CLEANUP",
 }
@@ -50,6 +50,9 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if cfg.DNSResyncInterval != time.Hour {
 		t.Errorf("Expected default DNSResyncInterval 1h, got %v", cfg.DNSResyncInterval)
+	}
+	if cfg.DNSOwner != "traefik-mesh-companion" {
+		t.Errorf("Expected default DNSOwner 'traefik-mesh-companion', got '%s'", cfg.DNSOwner)
 	}
 	if cfg.MonitorProvider != "none" || cfg.Internal.Provider != "none" || cfg.External.Provider != "none" {
 		t.Errorf("providers = %q %q %q, want none", cfg.Internal.Provider, cfg.External.Provider, cfg.MonitorProvider)
@@ -97,6 +100,12 @@ func TestLoad_Durations(t *testing.T) {
 		if got := mustLoad(t, map[string]string{"DNS_RESYNC_INTERVAL": raw}).DNSResyncInterval; got != want {
 			t.Errorf("DNS_RESYNC_INTERVAL=%q: got %v, want %v", raw, got, want)
 		}
+	}
+}
+
+func TestLoad_DNSOwner(t *testing.T) {
+	if got := mustLoad(t, map[string]string{"DNS_OWNER": "roma"}).DNSOwner; got != "roma" {
+		t.Errorf("DNSOwner = %q, want roma", got)
 	}
 }
 

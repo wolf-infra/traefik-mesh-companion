@@ -3,6 +3,7 @@ package netbird
 import (
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,7 +44,7 @@ func TestNew(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New() = %v", err)
 		}
-		if c.pipelineCfg != p || c.exec != exec || c.httpClient == nil || c.zoneMap == nil || c.resync != time.Hour || c.now == nil {
+		if c.pipelineCfg != p || c.exec != exec || c.httpClient == nil || c.zoneMap == nil || c.owned == nil || c.resync != time.Hour || c.now == nil {
 			t.Errorf("client not wired: %+v", c)
 		}
 		if c.nbCfg.APIURL != "https://api.netbird.io/api" {
@@ -111,6 +112,7 @@ func TestSync(t *testing.T) {
 		name       string
 		zones      []Zone
 		existing   map[string][]Record
+		owned      []string // record IDs this process created or adopted before the sync
 		active     map[string]bool
 		ignored    map[string]bool
 		cleanup    bool
@@ -128,9 +130,10 @@ func TestSync(t *testing.T) {
 			wantReads:  []string{"GET /dns/zones/z1/records"},
 		},
 		{
-			name:       "updates a record pointing elsewhere",
+			name:       "updates a record it owns pointing elsewhere",
 			zones:      []Zone{zoneExample},
 			existing:   map[string][]Record{"z1": {{ID: "r1", Name: "app.example.com", Type: "A", Content: "10.9.9.9"}}},
+			owned:      []string{"r1"},
 			active:     hosts("app.example.com"),
 			wantState:  []string{"z1/app.example.com=10.0.0.1(A)"},
 			wantWrites: []string{"PUT /dns/zones/z1/records/r1"},
@@ -157,9 +160,10 @@ func TestSync(t *testing.T) {
 			wantReads:  []string{"GET /dns/zones/z1/records"},
 		},
 		{
-			name:       "a CNAME for the host is replaced by an A record",
+			name:       "a CNAME it owns for the host is replaced by an A record",
 			zones:      []Zone{zoneExample},
 			existing:   map[string][]Record{"z1": {{ID: "c1", Name: "app.example.com", Type: "CNAME", Content: "10.0.0.1"}}},
+			owned:      []string{"c1"},
 			active:     hosts("app.example.com"),
 			wantState:  []string{"z1/app.example.com=10.0.0.1(A)"},
 			wantWrites: []string{"PUT /dns/zones/z1/records/c1"},
@@ -229,6 +233,7 @@ func TestSync(t *testing.T) {
 			name:       "cleanup deletes a stale record we own",
 			zones:      []Zone{zoneExample},
 			existing:   map[string][]Record{"z1": {stale}},
+			owned:      []string{"r9"},
 			active:     hosts(),
 			cleanup:    true,
 			wantWrites: []string{"DELETE /dns/zones/z1/records/r9"},
@@ -238,20 +243,26 @@ func TestSync(t *testing.T) {
 			name:      "cleanup keeps ignored hosts",
 			zones:     []Zone{zoneExample},
 			existing:  map[string][]Record{"z1": {stale}},
+			owned:     []string{"r9"},
 			ignored:   hosts("gone.example.com"),
 			cleanup:   true,
 			wantState: []string{"z1/gone.example.com=10.0.0.1(A)"},
 			wantReads: []string{"GET /dns/zones/z1/records"},
 		},
 		{
-			name:  "cleanup keeps records it does not own",
+			name:  "cleanup keeps records it does not own, even ones pointing at the target",
 			zones: []Zone{zoneExample},
 			existing: map[string][]Record{"z1": {
 				{ID: "r1", Name: "elsewhere.example.com", Type: "A", Content: "192.168.1.1"},
 				{ID: "r2", Name: "cname.example.com", Type: "CNAME", Content: "10.0.0.1"},
+				{ID: "r3", Name: "manual.example.com", Type: "A", Content: "10.0.0.1"}, // made by hand
 			}},
-			cleanup:   true,
-			wantState: []string{"z1/cname.example.com=10.0.0.1(CNAME)", "z1/elsewhere.example.com=192.168.1.1(A)"},
+			cleanup: true,
+			wantState: []string{
+				"z1/cname.example.com=10.0.0.1(CNAME)",
+				"z1/elsewhere.example.com=192.168.1.1(A)",
+				"z1/manual.example.com=10.0.0.1(A)",
+			},
 			wantReads: []string{"GET /dns/zones/z1/records"},
 		},
 		{
@@ -271,6 +282,7 @@ func TestSync(t *testing.T) {
 			name:     "dry run writes nothing",
 			zones:    []Zone{zoneExample},
 			existing: map[string][]Record{"z1": {stale, {ID: "r1", Name: "app.example.com", Type: "A", Content: "10.9.9.9"}}},
+			owned:    []string{"r1", "r9"},
 			active:   hosts("app.example.com", "new.example.com"),
 			cleanup:  true,
 			dryRun:   true,
@@ -288,6 +300,9 @@ func TestSync(t *testing.T) {
 				f.records[z] = append([]Record(nil), recs...)
 			}
 			c := newTestClient(t, srv, config.Pipeline{}, tc.dryRun)
+			for _, id := range tc.owned {
+				c.owned[id] = true
+			}
 			f.resetCalls()
 
 			if err := c.Sync(tc.active, tc.ignored, "10.0.0.1", tc.cleanup); err != nil {
@@ -339,6 +354,7 @@ func TestSyncErrors(t *testing.T) {
 			f, srv := newFakeNetBird(t, zoneExample)
 			f.records["z1"] = append([]Record(nil), existing...)
 			c := newTestClient(t, srv, config.Pipeline{}, false)
+			c.owned["r1"], c.owned["r9"] = true, true
 			tc.setup(f, c, srv)
 			if err := c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true); err == nil {
 				t.Error("Sync() = nil, want error")
@@ -362,11 +378,76 @@ func TestSyncErrors(t *testing.T) {
 		f, srv := newFakeNetBird(t, zoneExample)
 		f.records["z1"] = append([]Record(nil), existing...)
 		c := newTestClient(t, srv, config.Pipeline{}, false)
+		c.owned["r1"], c.owned["r9"] = true, true
 		f.fail["PUT /dns/zones/z1/records/r1"] = 500
 		_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true)
 		want := []string{"z1/app.example.com=10.9.9.9(A)", "z1/new.example.com=10.0.0.1(A)"}
 		if got := f.state(); !reflect.DeepEqual(got, want) {
 			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestSyncOwnership(t *testing.T) {
+	t.Run("two instances sharing a target never delete each other's records", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		roma := newTestClient(t, srv, config.Pipeline{}, false)
+		firenze := newTestClient(t, srv, config.Pipeline{}, false)
+
+		for i := range 2 { // the second round is a resync: nothing may change
+			if err := roma.Sync(hosts("a.example.com"), nil, "10.0.0.1", true); err != nil {
+				t.Fatalf("round %d: roma: %v", i, err)
+			}
+			if err := firenze.Sync(hosts("b.example.com"), nil, "10.0.0.1", true); err != nil {
+				t.Fatalf("round %d: firenze: %v", i, err)
+			}
+		}
+		if got, want := f.state(), []string{"z1/a.example.com=10.0.0.1(A)", "z1/b.example.com=10.0.0.1(A)"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+
+		// What roma created is still roma's to remove.
+		if err := roma.Sync(hosts(), nil, "10.0.0.1", true); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := f.state(), []string{"z1/b.example.com=10.0.0.1(A)"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("after roma dropped its host: records = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("an unowned record matching what it wants is adopted without a write", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		f.records["z1"] = []Record{{ID: "r1", Name: "app.example.com", Type: "A", Content: "10.0.0.1"}}
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+		f.resetCalls()
+
+		if err := c.Sync(hosts("app.example.com"), nil, "10.0.0.1", true); err != nil {
+			t.Fatal(err)
+		}
+		if w := f.writeCalls(); len(w) != 0 {
+			t.Errorf("writes = %v, want none", w)
+		}
+		// Adopted, so it is cleaned up once the host goes away.
+		if err := c.Sync(hosts(), nil, "10.0.0.1", true); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.state(); len(got) != 0 {
+			t.Errorf("records = %v, want the adopted record deleted", got)
+		}
+	})
+
+	t.Run("an unowned record pointing elsewhere is reported, not changed", func(t *testing.T) {
+		f, srv := newFakeNetBird(t, zoneExample)
+		f.records["z1"] = []Record{{ID: "r1", Name: "app.example.com", Type: "A", Content: "10.9.9.9"}}
+		c := newTestClient(t, srv, config.Pipeline{}, false)
+		f.resetCalls()
+
+		err := c.Sync(hosts("app.example.com"), nil, "10.0.0.1", true)
+		if err == nil || !strings.Contains(err.Error(), "app.example.com") || !strings.Contains(err.Error(), "10.9.9.9") {
+			t.Errorf("Sync() = %v, want an error naming the host and the record in the way", err)
+		}
+		if w := f.writeCalls(); len(w) != 0 {
+			t.Errorf("writes = %v, want none", w)
 		}
 	})
 }
@@ -456,6 +537,7 @@ func TestProcess(t *testing.T) {
 		f, srv := newFakeNetBird(t, zoneExample)
 		f.records["z1"] = []Record{{ID: "r9", Name: "gone.example.com", Type: "A", Content: "10.0.0.1"}}
 		c := newTestClient(t, srv, config.Pipeline{Cleanup: true}, false)
+		c.owned["r9"] = true
 		if err := c.Process([]core.Service{web}); err != nil {
 			t.Fatal(err)
 		}

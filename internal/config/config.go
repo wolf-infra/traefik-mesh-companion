@@ -15,6 +15,7 @@ func Load() (*Config, error) {
 		DryRun:            parseDryRun(os.Getenv("DRY_RUN")),
 		SyncInterval:      env.Duration("SYNC_INTERVAL", 1*time.Minute),
 		DNSResyncInterval: env.Duration("DNS_RESYNC_INTERVAL", time.Hour), // 0 disables
+		DNSOwner:          getEnvOrDefault("DNS_OWNER", "traefik-mesh-companion"),
 		MonitorProvider:   strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
 		Watcher:           strings.ToLower(getEnvOrDefault("WATCHER", "docker")),
 	}
