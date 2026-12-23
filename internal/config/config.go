@@ -3,6 +3,7 @@ package config
 import (
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -11,7 +12,7 @@ import (
 func Load() *Config {
 	cfg := &Config{
 		LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
-		DryRun:            strings.ToLower(os.Getenv("DRY_RUN")) == "true",
+		DryRun:            parseDryRun(os.Getenv("DRY_RUN")),
 		SyncInterval:      parseDuration(os.Getenv("SYNC_INTERVAL"), 1*time.Minute),
 		DNSResyncInterval: parseResync(os.Getenv("DNS_RESYNC_INTERVAL")),
 		MonitorProvider:   strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
@@ -77,4 +78,18 @@ func parseResync(raw string) time.Duration {
 		return d
 	}
 	return time.Hour
+}
+
+// parseDryRun accepts what strconv.ParseBool does (1, t, true, 0, f, false, ...). Anything else
+// it cannot read, such as "yes", fails safe into dry run instead of quietly running live.
+func parseDryRun(v string) bool {
+	if v == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		slog.Warn("DRY_RUN is not a boolean, staying in dry run", "value", v)
+		return true
+	}
+	return on
 }

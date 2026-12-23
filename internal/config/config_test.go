@@ -220,9 +220,19 @@ func TestLoad_Pipelines(t *testing.T) {
 				t.Errorf("internal filter = %s=%s", c.Internal.FilterLabel, c.Internal.FilterValue)
 			}
 		}},
-		{"dry run only for true", map[string]string{"DRY_RUN": "1"}, func(t *testing.T, c *Config) {
+		{"DRY_RUN=1 enables dry run", map[string]string{"DRY_RUN": "1"}, func(t *testing.T, c *Config) {
+			if !c.DryRun {
+				t.Error("DRY_RUN=1 must enable dry run")
+			}
+		}},
+		{"DRY_RUN=false runs live", map[string]string{"DRY_RUN": "false"}, func(t *testing.T, c *Config) {
 			if c.DryRun {
-				t.Error("DRY_RUN=1 must not enable dry run")
+				t.Error("DRY_RUN=false must run live")
+			}
+		}},
+		{"an unreadable DRY_RUN fails safe into dry run", map[string]string{"DRY_RUN": "yes"}, func(t *testing.T, c *Config) {
+			if !c.DryRun {
+				t.Error("DRY_RUN=yes must not run live")
 			}
 		}},
 		{"watcher is lowercased but not validated here", map[string]string{"WATCHER": "Podman"}, func(t *testing.T, c *Config) {

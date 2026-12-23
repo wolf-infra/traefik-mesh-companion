@@ -195,6 +195,9 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 		}
 	case "kuma":
 		slog.Debug("Booting Uptime Kuma Provider...")
+		if err := kuma.CheckConfig(); err != nil {
+			return nil, fmt.Errorf("kuma: %w", err)
+		}
 		if k := kuma.New(exec); k != nil {
 			monitorClient = k
 		}

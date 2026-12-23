@@ -26,7 +26,7 @@ import (
 const specURL = "https://raw.githubusercontent.com/netbirdio/netbird/main/shared/management/http/api/openapi.yml"
 
 func TestContractNetBirdSpec(t *testing.T) {
-	spec := contracttest.Load(t, specURL)
+	spec := contracttest.Load(t, "NetBird", specURL)
 	record := []string{"name", "type", "content", "ttl"}
 
 	spec.Operation(t, "GET", "/api/dns/zones").RequireResponseFields(t, "200", "id", "name")
