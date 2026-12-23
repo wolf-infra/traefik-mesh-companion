@@ -281,23 +281,26 @@ This state is kept in memory, so a restart starts the wait over. With `WATCHER=k
 ### Monitoring Providers
 
 #### Uptime Kuma
-These environment variables define the Global Defaults enforced across the mesh when service-specific labels are missing.
+
+**Monitors are create-only.** TMC creates a monitor the first time it sees an enabled router and never updates or deletes it afterwards: changing a label (interval, URL, name, ...) does not change an existing monitor, so edit it in Kuma (or delete it and TMC creates a new one with the new settings), and a removed service keeps its monitor until you delete it. A monitor is recognised by its URL and name; changing either creates a second monitor next to the old one. Status-page placement and tags are re-applied on every sync.
+
+These variables set the defaults used when a router has no label for them.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `KUMA_URL` | - | The base URL of your Uptime Kuma instance. |
-| `KUMA_USERNAME` | - | Admin username for Socket.io authentication. |
-| `KUMA_PASSWORD` | - | Admin password for Socket.io authentication. |
+| `KUMA_URL` | - | Base URL of your Uptime Kuma. Required. |
+| `KUMA_USERNAME` | - | Admin username. Required. |
+| `KUMA_PASSWORD` | - | Admin password. Required. |
 | `KUMA_AUTOSETUP` | `false` | If `true`, a fresh Uptime Kuma that is still on its "create admin" page gets its first user from `KUMA_USERNAME`/`KUMA_PASSWORD`, so a rebuilt cluster needs no clicks. Kuma only accepts this on a server that has never been set up (on 3.x, within ten minutes of its first start, and only for a password not found in a breach unless `UPTIME_KUMA_DISABLE_LEAK_PWD_CHECK=1`). On 3.x you can instead set `UK_INITIAL_ADMIN_USERNAME`/`UK_INITIAL_ADMIN_PASSWORD` on Kuma itself. |
-| `KUMA_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
-| `KUMA_COORDINATOR_MODE`| `client` | Determines if this instance processes the queue (`server`) or delegates (`client`). |
-| `KUMA_COORDINATOR_URL` | - | The URL of the Master Coordinator (e.g., `http://roma:8081`). |
-| `KUMA_COORDINATOR_PORT`| `8080` | The port the Coordinator listens on (if acting as `server`). |
+| `KUMA_AUTO_ENABLE` | `false` | If `true`, every discovered router gets a monitor unless labeled `enable=false`. If `false`, only routers labeled `enable=true`. |
+| `KUMA_COORDINATOR_MODE`| `client` | `server` handles status pages for other instances; see [several hosts](#advanced-setup-several-hosts-sharing-one-uptime-kuma). |
+| `KUMA_COORDINATOR_URL` | - | URL of the coordinator server (e.g., `http://roma:8081`). Unset: this instance handles its own status pages. |
+| `KUMA_COORDINATOR_PORT`| `8080` | Port the coordinator server listens on. |
 | `KUMA_COORDINATOR_TOKEN` | - | Shared secret between the coordinator server and its clients. Required in `server` mode and on any client with `KUMA_COORDINATOR_URL`. |
-| `KUMA_GLOBAL_STATUS_PAGE` | `none` | Default status page slug for all new monitors (auto-created). |
-| `KUMA_GLOBAL_STATUS_PAGE_DOMAIN` | - | Auto-enforces a clean URL mapping (FQDN only, no `https://`) on the global page. |
-| `KUMA_DEFAULT_TAGS` | - | Comma-separated list of tags to inject into every monitor created by this node (e.g., `roma`, `prod:red`). |
-| `KUMA_DEFAULT_INTERVAL` | `60` | Global check interval in seconds. |
+| `KUMA_GLOBAL_STATUS_PAGE` | `none` | Status page slug every monitor is added to (created if missing). `none` disables it. |
+| `KUMA_GLOBAL_STATUS_PAGE_DOMAIN` | - | Custom domain (FQDN only, no `https://`) set on the global status page. |
+| `KUMA_DEFAULT_TAGS` | - | Comma-separated tags added to every monitor this instance manages (e.g., `roma`, `prod:red`). |
+| `KUMA_DEFAULT_INTERVAL` | `60` | Check interval in seconds. |
 | `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down. |
 | `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries. |
 | `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows. |
@@ -305,69 +308,109 @@ These environment variables define the Global Defaults enforced across the mesh 
 
 #### Gatus
 
-Gatus has no write API, so TMC talks to a [gatus-api-bridge](https://github.com/wolf-infra/gatus-api-bridge) in front of it (`MONITOR_PROVIDER=gatus`).
+Gatus has no write API, so TMC talks to a [gatus-api-bridge](https://github.com/wolf-infra/gatus-api-bridge) in front of it (`MONITOR_PROVIDER=gatus`). Unlike Kuma monitors, Gatus endpoints follow your labels: a changed endpoint is replaced (the bridge cannot edit one, so TMC deletes and re-adds it), and with `GATUS_CLEANUP` an endpoint whose router is gone is deleted. Both only apply to endpoints this instance owns. The bridge does not store `body`, `insecure` or `ui.description`, so changing only those does not replace an endpoint.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `GATUS_BRIDGE_URL` | - | Base URL of the gatus-api-bridge. Required. |
 | `GATUS_API_KEY` | - | Sent as `Authorization: Bearer <key>` when set. |
-| `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
-| `GATUS_CLEANUP` | `true` | Delete owned endpoints whose service is gone (with the [cleanup safety](#cleanup-safety) delays). `false` never deletes. |
-| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint the companion would create, e.g. one made by an older version). Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
+| `GATUS_AUTO_ENABLE` | `false` | If `true`, every discovered router gets an endpoint unless labeled `gatus.enable=false`. |
+| `GATUS_CLEANUP` | `true` | Delete owned endpoints whose router is gone (with the [cleanup safety](#cleanup-safety) delays). `false` never deletes. |
+| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this instance creates. TMC only replaces or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint TMC would create, e.g. one made by 1.x). Instances sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
 
-Endpoints default to group `Infrastructure`, `GET`, interval `60s` and conditions `[STATUS] == 200`, `[RESPONSE_TIME] < 500`. Override them with the same label hierarchy as Kuma, using `gatus.<property>` (e.g. `mesh.gatus.interval: "30s"`): `enable`, `name`, `group`, `url`, `method`, `body`, `interval`, `conditions` (comma-separated), `headers` (`Name: value, ...`), `insecure`, `ui.description`.
+Endpoints default to name `<service>-<router>`, group `Infrastructure`, `GET`, interval `60s` and conditions `[STATUS] == 200`, `[RESPONSE_TIME] < 500`; see [Gatus labels](#uptime-kuma-and-gatus-labels).
 
 ---
 
 ## Labels and overrides
 
-You can fine-tune how the companion interacts with specific containers by adding labels to your Docker services. 
+Labels go on the Docker container (or, in Kubernetes, as `mesh.*` annotations on the `Ingress`/`IngressRoute`).
 
-### The Label Hierarchy
-To prevent breaking Traefik's strict internal schema validation, **do not place mesh overrides inside the `traefik.*` namespace.** The Companion utilizes a fallback hierarchy:
-1. **Router-Specific (Highest Priority):** `mesh.routers.<router_name>.kuma.<property>`
-2. **Global Service Fallback:** `mesh.kuma.<property>`
+### Filters
 
-*Example:*
+A DNS pipeline selects a router when the value of its filter label contains one of the filter's comma-separated values, compared whole and case-sensitively (`websecure` does not match `websecure-lan`). With the default label `traefik.http.routers.*.entrypoints`, `*` is the router name, so the router's own entrypoints are compared:
+
+* A router **without an entrypoints label never matches** an entrypoint filter, even though Traefik itself would put it on every entrypoint. Give each router an explicit `entrypoints` label, or force it with `mesh.dns.internal`/`mesh.dns.external`.
+* In Kubernetes, an `Ingress` gets its entrypoints from the `traefik.ingress.kubernetes.io/router.entrypoints` annotation and an `IngressRoute` from `spec.entryPoints`; an `Ingress` without that annotation has none.
+* A filter label without `*` (e.g. `INTERNAL_FILTER_LABEL=mesh.scope`) is read on the container, for all its routers.
+
+Defaults: internal takes every router (no filter); external matches entrypoint `https` on Docker and annotation `mesh.dns.external: "true"` on Kubernetes.
+
+### The label hierarchy
+
+Keep TMC's labels out of the `traefik.*` namespace, which Traefik validates. Each setting is looked up in this order, first match wins:
+
+1. **Router:** `mesh.routers.<router>.<key>` (the older `traefik.http.routers.<router>.mesh.<key>` is still read)
+2. **Service:** `mesh.<key>`, for every router of the container
+
+Here `<key>` is `kuma.<property>`, `gatus.<property>`, or a DNS key such as `dns.external`. Uptime Kuma also accepts its properties without the `kuma.` prefix (`mesh.url`, `mesh.routers.api.interval`) when no prefixed label exists; Gatus does not.
+
 ```yaml
-      # Traefik Router Definition
-      traefik.http.routers.api.rule: "Host(`api.wolf.ca`)"
-      
-      # Overrides apply strictly to the "api" router
+      # Traefik router
+      traefik.http.routers.api.rule: "Host(`api.example.com`)"
+      traefik.http.routers.api.entrypoints: "websecure"
+
+      # Only for the "api" router
       mesh.routers.api.kuma.url: "/health"
       mesh.routers.api.kuma.accepted_status_codes: "200, 401"
-      
-      # Global Service definitions (Applies to all routers on this container)
+
+      # For every router of this container (pages, group, tags and hide_status only work here)
       mesh.kuma.tags: "backend, prod"
 ```
 
 ### Uptime Kuma labels
 
-Apply these suffixes to the hierarchy above to override global defaults.
+Values are read when the monitor is created (see [create-only](#uptime-kuma)). `pages`, `group`, `tags` and `hide_status` are only read at service level (`mesh.kuma.<property>`); the others follow the hierarchy.
 
 | Property | Example | Description |
 | :--- | :--- | :--- |
-| `enable` | `true` | Explicitly enable or disable monitoring for this router/service. |
-| `pages` | `public:Websites, lab` | Comma-separated list of Status Page slugs to attach to. Supports optional `slug:Group Name` syntax. |
-| `group` | `Databases` | The default target category/group for status pages if not explicitly defined in `pages`. |
-| `tags` | `frontend, prod:red` | Apply UI tags. Use `tagName` for auto-colors, or `tagName:colorCode` for strict overrides. |
-| `hide_status` | `true` | Monitors the service internally but completely hides it from all Status Pages. |
-| `name` | `Auth API` | Override the monitor display name (defaults to container name). |
-| `url` | `/health` or `http://x` | **Relative:** Appends to the AST-discovered URL (e.g. `api.com/health`).<br>**Absolute:** Overrides the URL entirely. |
-| `status_page_binding` | `home-lab` | Extracts the router's Domain and automatically attaches it as a custom domain for the targeted Uptime Kuma Status Page. |
-| `allow_duplicates` | `true` | Bypasses the Global URL Deduplicator, forcing the creation of a distinct monitor even if the URL is already tracked. |
-| `method` | `POST` | HTTP method to use for the probe. |
-| `body` | `{"test":true}` | Request body to send with the probe. |
-| `headers` | `{"X-Key":"val"}` | JSON string of custom headers to include. |
-| `ignore_tls` | `true` | Ignore TLS/SSL certificate validation errors. |
-| `interval` | `30` | Per-service check interval in seconds. |
-| `accepted_status_codes` | `200, 302` | Enforce specific status codes (comma-separated). |
+| `enable` | `true` | Enable or disable the monitor (overrides `KUMA_AUTO_ENABLE`). Only `true` enables. |
+| `name` | `Auth API` | Monitor name. Default: `<service> (<router>)`, e.g. `whoami (whoami)`. |
+| `description` | `Login service` | Monitor description. |
+| `url` | `/health` or `http://x` | Starting with `/`: appended to the detected `https://<host><path>`. Anything else replaces the URL. |
+| `method` | `POST` | HTTP method. |
+| `body` | `{"test":true}` | Request body. |
+| `headers` | `{"X-Key":"val"}` | Request headers, as a JSON object. |
+| `basic_auth_user` | `monitor` | HTTP basic auth user. |
+| `basic_auth_pass` | `secret` | HTTP basic auth password (visible to anyone who can read the labels). |
+| `ignore_tls` | `true` | Ignore TLS certificate errors. |
+| `upside_down` | `true` | Report up when the check fails. |
+| `interval` | `30` | Check interval in seconds (whole number). |
+| `retry_interval` | `30` | Seconds between retries. |
+| `max_retries` | `5` | Retries before the monitor is marked down. |
+| `accepted_status_codes` | `200, 302` | Comma-separated accepted status codes or ranges (`200-299`). |
+| `pages` | `public:Websites, lab` | Comma-separated status page slugs to add the monitor to (created if missing), optionally `slug:Group Name`. |
+| `group` | `Databases` | Status page group used when `pages` names none. Default: `Services`. |
+| `tags` | `frontend, prod:#dc2626` | Tags: `name` gets a color derived from the name, `name:<color>` a fixed one. |
+| `hide_status` | `true` | Keep the monitor off every status page. |
+| `status_page_binding` | `home-lab` | Adds the router's first host as a custom domain of that status page. |
+
+### Uptime Kuma and Gatus labels
+
+The same idea under different keys (`mesh.kuma.<property>` vs `mesh.gatus.<property>`):
+
+| Setting | Uptime Kuma | Gatus |
+| :--- | :--- | :--- |
+| Turn on/off | `enable` (`true`/`false`; default `KUMA_AUTO_ENABLE`); without `enable`, `managed=false` also disables it | `enable` (`true`/`false`; default `GATUS_AUTO_ENABLE`) |
+| Name | `name` (default `<service> (<router>)`) | `name` (default `<service>-<router>`) |
+| URL | `url` (same rules) | `url` (same rules) |
+| Method, body | `method`, `body` | `method`, `body` |
+| Interval | `interval` in seconds: `30` | `interval` as a duration: `30s` |
+| Headers | `headers` as JSON: `{"X-Key":"val"}` | `headers` as `Name: value, Name2: value2` |
+| Skip TLS checks | `ignore_tls: "true"` | `insecure: "true"` |
+| Group | `group`: status page group (service level only, default `Services`) | `group`: endpoint group (default `Infrastructure`) |
+| Description | `description` | `ui.description` |
+| Success criteria | `accepted_status_codes` | `conditions` (comma-separated, default `[STATUS] == 200, [RESPONSE_TIME] < 500`) |
+| Kuma only | `pages`, `tags`, `hide_status`, `status_page_binding`, `basic_auth_user`, `basic_auth_pass`, `upside_down`, `retry_interval`, `max_retries` | |
+| Unprefixed fallback (`mesh.<property>`) | yes | no |
 
 ### DNS labels
-These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`) for every pipeline:
-* `managed=false`: Ignore this router everywhere. Its DNS records are left untouched (never created, never cleaned up) and it gets no monitor.
-* `dns.internal`: `true/false` to force-enable/disable internal Mesh DNS sync, regardless of the filter.
-* `dns.external`: `true/false` to force-enable/disable public Cloudflare sync, regardless of the filter.
+
+These follow the hierarchy (`mesh.routers.<router>.<key>` beats `mesh.<key>`) for both DNS pipelines:
+
+* `managed=false`: ignore this router for DNS: its records are never created, changed or cleaned up. It also gets no Uptime Kuma monitor; Gatus ignores this label (use `gatus.enable=false`).
+* `dns.internal`: `true`/`false` forces the router into or out of the internal pipeline, whatever the filter says.
+* `dns.external`: the same for the external pipeline.
 
 ## Upgrading to 2.0
 
