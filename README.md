@@ -45,6 +45,7 @@ services:
 
       # --- Internal Pipeline (NetBird) ---
       - INTERNAL_PROVIDER=netbird
+      - INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints  # without it every router is internal
       - INTERNAL_FILTER=internal
       - INTERNAL_CLEANUP=true
       - NETBIRD_API_TOKEN=your_netbird_token
@@ -59,7 +60,7 @@ services:
 
       # --- Monitoring (Uptime Kuma) ---
       - MONITOR_PROVIDER=kuma
-      - KUMA_URL=[http://kuma.your-address.ca](http://kuma.your-address.ca)
+      - KUMA_URL=http://kuma.your-address.ca
       - KUMA_USERNAME=admin
       - KUMA_PASSWORD=${KUMA_PASS}
       - KUMA_AUTO_ENABLE=true
