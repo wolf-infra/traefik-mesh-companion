@@ -141,7 +141,8 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SYNC_INTERVAL` | `1m` | Interval for the full background synchronization loop. |
+| `SYNC_INTERVAL` | `1m` | How often services are re-listed. DNS providers only call their API when the set of hosts changes. |
+| `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
 | `DRY_RUN` | `false` | If true, logs API actions instead of executing them. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |

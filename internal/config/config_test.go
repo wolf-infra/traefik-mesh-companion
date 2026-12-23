@@ -10,6 +10,7 @@ func TestLoad_Defaults(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "")
 	t.Setenv("DRY_RUN", "")
 	t.Setenv("SYNC_INTERVAL", "")
+	t.Setenv("DNS_RESYNC_INTERVAL", "")
 	t.Setenv("MONITOR_PROVIDER", "")
 	t.Setenv("INTERNAL_PROVIDER", "")
 	t.Setenv("EXTERNAL_PROVIDER", "")
@@ -39,6 +40,9 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if cfg.SyncInterval != 1*time.Minute {
 		t.Errorf("Expected default SyncInterval 1m, got %v", cfg.SyncInterval)
+	}
+	if cfg.DNSResyncInterval != time.Hour {
+		t.Errorf("Expected default DNSResyncInterval 1h, got %v", cfg.DNSResyncInterval)
 	}
 	if cfg.MonitorProvider != "none" {
 		t.Errorf("Expected default MonitorProvider 'none', got '%s'", cfg.MonitorProvider)
@@ -117,6 +121,20 @@ func TestParseDuration_InvalidFallback(t *testing.T) {
 
 	if cfg.SyncInterval != 1*time.Minute {
 		t.Errorf("Expected fallback 1m for invalid duration, got %v", cfg.SyncInterval)
+	}
+}
+
+func TestLoad_DNSResyncInterval(t *testing.T) {
+	for raw, want := range map[string]time.Duration{
+		"30m": 30 * time.Minute,
+		"0":   0, // disabled
+		"-5m": time.Hour,
+		"bad": time.Hour,
+	} {
+		t.Setenv("DNS_RESYNC_INTERVAL", raw)
+		if got := Load().DNSResyncInterval; got != want {
+			t.Errorf("DNS_RESYNC_INTERVAL=%q: got %v, want %v", raw, got, want)
+		}
 	}
 }
 

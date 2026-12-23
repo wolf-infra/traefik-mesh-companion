@@ -8,6 +8,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -189,6 +190,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, p config.Pipeline, dryRun
 		exec:        core.NewExecutor(dryRun),
 		httpClient:  srv.Client(),
 		zoneMap:     map[string]string{},
+		now:         time.Now,
 	}
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)

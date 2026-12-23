@@ -10,11 +10,12 @@ import (
 // Load reads the core environment variables.
 func Load() *Config {
 	cfg := &Config{
-		LogLevel:        getEnvOrDefault("LOG_LEVEL", "info"),
-		DryRun:          strings.ToLower(os.Getenv("DRY_RUN")) == "true",
-		SyncInterval:    parseDuration(os.Getenv("SYNC_INTERVAL"), 1*time.Minute),
-		MonitorProvider: strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
-		Watcher:         strings.ToLower(getEnvOrDefault("WATCHER", "docker")),
+		LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
+		DryRun:            strings.ToLower(os.Getenv("DRY_RUN")) == "true",
+		SyncInterval:      parseDuration(os.Getenv("SYNC_INTERVAL"), 1*time.Minute),
+		DNSResyncInterval: parseResync(os.Getenv("DNS_RESYNC_INTERVAL")),
+		MonitorProvider:   strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
+		Watcher:           strings.ToLower(getEnvOrDefault("WATCHER", "docker")),
 	}
 
 	// Internal: every router by default (set INTERNAL_FILTER_LABEL to filter).
@@ -48,6 +49,7 @@ func Load() *Config {
 		"external_provider", cfg.External.Provider,
 		"dry_run", cfg.DryRun,
 		"sync_interval", cfg.SyncInterval,
+		"dns_resync_interval", cfg.DNSResyncInterval,
 	)
 
 	return cfg
@@ -67,4 +69,12 @@ func parseDuration(raw string, fallback time.Duration) time.Duration {
 		return d
 	}
 	return fallback
+}
+
+// parseResync reads DNS_RESYNC_INTERVAL: a duration, 0 to disable, 1h when unset or invalid.
+func parseResync(raw string) time.Duration {
+	if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+		return d
+	}
+	return time.Hour
 }

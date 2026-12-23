@@ -153,7 +153,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 		switch cfg.Internal.Provider {
 		case "netbird":
 			slog.Debug("Booting NetBird Provider (Internal)...")
-			nb := netbird.New(&cfg.Internal, exec)
+			nb := netbird.New(&cfg.Internal, exec, cfg.DNSResyncInterval)
 			if nb == nil {
 				return nil, errors.New("netbird: NETBIRD_API_TOKEN and NETBIRD_TARGET_IP must both be set")
 			}
@@ -171,7 +171,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 		switch cfg.External.Provider {
 		case "cloudflare":
 			slog.Debug("Booting Cloudflare Provider (External)...")
-			cf := cloudflare.New(&cfg.External, exec)
+			cf := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval)
 			if cf == nil {
 				return nil, errors.New("cloudflare: CLOUDFLARE_API_TOKEN and CLOUDFLARE_TARGET_DOMAIN must both be set")
 			}
