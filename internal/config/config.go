@@ -25,7 +25,7 @@ func Load() *Config {
 	}
 
 	cfg.Internal = Pipeline{
-		Provider:    strings.ToLower(getEnvOrDefault("INTERNAL_PROVIDER", "netbird")),
+		Provider:    strings.ToLower(getEnvOrDefault("INTERNAL_PROVIDER", "none")),
 		FilterLabel: os.Getenv("INTERNAL_FILTER_LABEL"),
 		FilterValue: getEnvOrDefault("INTERNAL_FILTER", "traefik"),
 		Cleanup:     strings.ToLower(os.Getenv("INTERNAL_CLEANUP")) == "true",

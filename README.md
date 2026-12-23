@@ -145,7 +145,7 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 | `DRY_RUN` | `false` | If true, logs API actions instead of executing them. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
-| `INTERNAL_PROVIDER` | `netbird` | Provider for the internal network. Set to `none` to disable. |
+| `INTERNAL_PROVIDER` | `none` | Provider for the internal network (e.g., `netbird`). |
 | `INTERNAL_FILTER_LABEL` | *(none)* | Label to filter internal routers on. Unset = every router is internal. |
 | `INTERNAL_FILTER` | `traefik` | Value(s) of `INTERNAL_FILTER_LABEL` that select a router (only used when the label is set). |
 | `INTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned internal records. |

@@ -45,14 +45,14 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 
 	// Internal Pipeline Defaults
-	if cfg.Internal.Provider != "netbird" {
-		t.Errorf("Expected default Internal Provider 'netbird', got '%s'", cfg.Internal.Provider)
+	if cfg.Internal.Provider != "none" {
+		t.Errorf("Expected default Internal Provider 'none', got '%s'", cfg.Internal.Provider)
 	}
 	if cfg.Internal.FilterValue != "traefik" {
 		t.Errorf("Expected default Internal Filter 'traefik', got '%s'", cfg.Internal.FilterValue)
 	}
-	if !cfg.Internal.Enabled {
-		t.Errorf("Expected Internal pipeline to be Enabled by default")
+	if cfg.Internal.Enabled {
+		t.Errorf("Expected Internal pipeline to be Disabled by default")
 	}
 
 	// External Pipeline Defaults

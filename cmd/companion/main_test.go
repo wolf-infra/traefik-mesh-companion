@@ -232,7 +232,7 @@ func TestRunExitsOnStartupErrors(t *testing.T) {
 		{"kubernetes outside a cluster", func(*testing.T) map[string]string { return map[string]string{"WATCHER": "kubernetes"} }},
 		{"no processors", func(*testing.T) map[string]string { return map[string]string{"INTERNAL_PROVIDER": "none"} }},
 		{"a processor fails to initialize", func(t *testing.T) map[string]string {
-			return map[string]string{"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 500)}
+			return map[string]string{"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 500)}
 		}},
 	}
 	for _, tc := range tests {
@@ -248,7 +248,7 @@ func TestRunExitsOnStartupErrors(t *testing.T) {
 func TestRunServesHealthAndShutsDown(t *testing.T) {
 	setEnv(t, map[string]string{
 		"DRY_RUN": "true", "LOG_LEVEL": "error", "SYNC_INTERVAL": "1h",
-		"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
+		"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
 	})
 	addr := freeAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -282,7 +282,7 @@ func TestRunServesHealthAndShutsDown(t *testing.T) {
 func TestRunSurvivesAHealthPortConflict(t *testing.T) {
 	setEnv(t, map[string]string{
 		"LOG_LEVEL": "error", "SYNC_INTERVAL": "1h",
-		"NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
+		"INTERNAL_PROVIDER": "netbird", "NETBIRD_API_TOKEN": "t", "NETBIRD_TARGET_IP": "10.0.0.1", "NETBIRD_API_URL": fakeNetBird(t, 200),
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
