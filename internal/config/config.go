@@ -13,6 +13,7 @@ func Load() *Config {
 	cfg := &Config{
 		LogLevel:          getEnvOrDefault("LOG_LEVEL", "info"),
 		DryRun:            parseDryRun(os.Getenv("DRY_RUN")),
+		CleanupForce:      parseCleanupForce(os.Getenv("CLEANUP_FORCE")),
 		SyncInterval:      parseDuration(os.Getenv("SYNC_INTERVAL"), 1*time.Minute),
 		DNSResyncInterval: parseResync(os.Getenv("DNS_RESYNC_INTERVAL")),
 		MonitorProvider:   strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
@@ -49,6 +50,7 @@ func Load() *Config {
 		"internal_provider", cfg.Internal.Provider,
 		"external_provider", cfg.External.Provider,
 		"dry_run", cfg.DryRun,
+		"cleanup_force", cfg.CleanupForce,
 		"sync_interval", cfg.SyncInterval,
 		"dns_resync_interval", cfg.DNSResyncInterval,
 	)
@@ -90,6 +92,20 @@ func parseDryRun(v string) bool {
 	if err != nil {
 		slog.Warn("DRY_RUN is not a boolean, staying in dry run", "value", v)
 		return true
+	}
+	return on
+}
+
+// parseCleanupForce reads CLEANUP_FORCE with strconv.ParseBool. A value it cannot read keeps the
+// mass-deletion brake on.
+func parseCleanupForce(v string) bool {
+	if v == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		slog.Warn("CLEANUP_FORCE is not a boolean, keeping the mass-deletion brake", "value", v)
+		return false
 	}
 	return on
 }

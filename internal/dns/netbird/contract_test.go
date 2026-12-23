@@ -52,6 +52,7 @@ func TestContractNetBirdLive(t *testing.T) {
 		httpClient:  &http.Client{Timeout: 30 * time.Second},
 		zoneMap:     map[string]string{},
 		now:         time.Now,
+		guard:       core.DeleteGuard{Force: true}, // the brake is unit-tested; deletions still wait one sync
 	}
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -97,6 +98,7 @@ func TestContractNetBirdLive(t *testing.T) {
 		{"create", "100.64.0.10", map[string]bool{host: true}, false, map[string]string{host: "A 100.64.0.10"}},
 		{"update", "100.64.0.11", map[string]bool{host: true}, false, map[string]string{host: "A 100.64.0.11"}},
 		{"no change", "100.64.0.11", map[string]bool{host: true}, false, map[string]string{host: "A 100.64.0.11"}},
+		{"cleanup waits one sync", "100.64.0.11", nil, true, map[string]string{host: "A 100.64.0.11"}},
 		{"cleanup", "100.64.0.11", nil, true, map[string]string{}},
 	}
 	for _, s := range steps {

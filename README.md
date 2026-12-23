@@ -162,6 +162,7 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 | `SYNC_INTERVAL` | `1m` | How often services are re-listed. DNS providers only call their API when the set of hosts changes. |
 | `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
 | `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
+| `CLEANUP_FORCE` | `false` | If true (`1`, `t`, `true`, ...), large deletions skip the 10-minute hold and go through at once (the grace period still applies). For an intentional wipe; see [Cleanup safety](#cleanup-safety). |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `none` | Provider for the internal network (e.g., `netbird`). |
@@ -200,6 +201,16 @@ Manages proxied records in the zones the token can see (zones are read once at s
 | `CLOUDFLARE_TARGET_DOMAIN` | - | Record target. An IP creates `A`/`AAAA` records, anything else a `CNAME` (e.g. `<tunnel-uuid>.cfargotunnel.com`). Required. |
 
 Cleanup (both providers) only deletes records that point at the configured target, so records you manage by hand are left alone.
+
+#### Cleanup safety
+
+A bad discovery (a filter typo, the wrong socket, a CRD briefly gone) looks like every service vanishing at once, so cleanup (NetBird and Cloudflare) is guarded:
+
+* **Grace period:** an item is deleted only once it has been missing for 2 syncs in a row, so a container being recreated keeps its record.
+* **Brake:** if one sync would delete at least half of a provider's items (and at least 3), or all of them, every deletion for that provider is held and a `WARN` names the provider and the count. The deletions go through once the same ones have been held for 10 minutes.
+* **Force:** `CLEANUP_FORCE=true` skips the brake (not the grace period) when you really mean to remove everything.
+
+This state is kept in memory, so a restart starts the wait over.
 
 ### Monitoring Providers
 
@@ -304,6 +315,7 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 
 * **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
 * **NetBird is no longer the default:** `INTERNAL_PROVIDER` now defaults to `none`. Set `INTERNAL_PROVIDER=netbird` to keep managing internal records in NetBird.
+* **Cleanup is delayed:** deletions are delayed by a grace period and large deletions are held for 10 minutes; set `CLEANUP_FORCE=true` to wipe immediately. See [Cleanup safety](#cleanup-safety).
 * **Missing DNS credentials fail startup:** selecting `netbird` or `cloudflare` without its token and target now exits with an error naming the variables, instead of skipping the provider silently.
 
 ## 📦 Releases & Versioning

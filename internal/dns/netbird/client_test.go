@@ -1,8 +1,10 @@
 package netbird
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,7 +31,7 @@ func TestNew(t *testing.T) {
 	t.Run("missing config returns nil", func(t *testing.T) {
 		t.Setenv("NETBIRD_API_TOKEN", "")
 		t.Setenv("NETBIRD_TARGET_IP", "")
-		if c := New(&config.Pipeline{}, nil, 0); c != nil {
+		if c := New(&config.Pipeline{}, nil, 0, false); c != nil {
 			t.Errorf("New() = %+v, want nil", c)
 		}
 	})
@@ -39,11 +41,11 @@ func TestNew(t *testing.T) {
 		t.Setenv("NETBIRD_API_URL", "")
 		exec := core.NewExecutor(true)
 		p := &config.Pipeline{Cleanup: true}
-		c := New(p, exec, time.Hour)
+		c := New(p, exec, time.Hour, true)
 		if c == nil {
 			t.Fatal("New() = nil")
 		}
-		if c.pipelineCfg != p || c.exec != exec || c.httpClient == nil || c.zoneMap == nil || c.resync != time.Hour || c.now == nil {
+		if c.pipelineCfg != p || c.exec != exec || c.httpClient == nil || c.zoneMap == nil || c.resync != time.Hour || c.now == nil || !c.guard.Force {
 			t.Errorf("client not wired: %+v", c)
 		}
 		if c.nbCfg.APIURL != "https://api.netbird.io/api" {
@@ -288,6 +290,12 @@ func TestSync(t *testing.T) {
 				f.records[z] = append([]Record(nil), recs...)
 			}
 			c := newTestClient(t, srv, config.Pipeline{}, tc.dryRun)
+			// Stale records are deleted on their second sync in a row: a dry-run sync starts the
+			// grace period without writing. The brake is tested apart.
+			c.guard.Force = true
+			c.exec.DryRun = true
+			_ = c.Sync(tc.active, tc.ignored, "10.0.0.1", tc.cleanup)
+			c.exec.DryRun = tc.dryRun
 			f.resetCalls()
 
 			if err := c.Sync(tc.active, tc.ignored, "10.0.0.1", tc.cleanup); err != nil {
@@ -340,6 +348,8 @@ func TestSyncErrors(t *testing.T) {
 			f.records["z1"] = append([]Record(nil), existing...)
 			c := newTestClient(t, srv, config.Pipeline{}, false)
 			tc.setup(f, c, srv)
+			c.guard.Force = true
+			_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true) // a stale record is deleted on its second sync
 			if err := c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true); err == nil {
 				t.Error("Sync() = nil, want error")
 			}
@@ -363,6 +373,8 @@ func TestSyncErrors(t *testing.T) {
 		f.records["z1"] = append([]Record(nil), existing...)
 		c := newTestClient(t, srv, config.Pipeline{}, false)
 		f.fail["PUT /dns/zones/z1/records/r1"] = 500
+		c.guard.Force = true
+		_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true)
 		_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, "10.0.0.1", true)
 		want := []string{"z1/app.example.com=10.9.9.9(A)", "z1/new.example.com=10.0.0.1(A)"}
 		if got := f.state(); !reflect.DeepEqual(got, want) {
@@ -456,8 +468,11 @@ func TestProcess(t *testing.T) {
 		f, srv := newFakeNetBird(t, zoneExample)
 		f.records["z1"] = []Record{{ID: "r9", Name: "gone.example.com", Type: "A", Content: "10.0.0.1"}}
 		c := newTestClient(t, srv, config.Pipeline{Cleanup: true}, false)
-		if err := c.Process([]core.Service{web}); err != nil {
-			t.Fatal(err)
+		// The stale record goes on the second run: same hosts, but a deletion is pending.
+		for range 2 {
+			if err := c.Process([]core.Service{web}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if got, want := f.state(), []string{"z1/web.example.com=10.0.0.1(A)"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("records = %v, want %v", got, want)
@@ -514,5 +529,73 @@ func TestProcessResync(t *testing.T) {
 	}
 	if got := f.state(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a failed zone reload: records = %v, want %v", got, want)
+	}
+}
+
+// manyServices returns n services web0..web(n-1).example.com.
+func manyServices(n int) []core.Service {
+	var out []core.Service
+	for i := range n {
+		name := fmt.Sprintf("web%d", i)
+		out = append(out, svc(name, map[string]string{"traefik.http.routers." + name + ".rule": "Host(`" + name + ".example.com`)"}))
+	}
+	return out
+}
+
+func TestProcessEmptyDiscoveryKeepsRecords(t *testing.T) {
+	// A filter typo, the wrong socket or a CRD gone looks like this; it must not wipe the zone.
+	f, srv := newFakeNetBird(t, zoneExample)
+	c := newTestClient(t, srv, config.Pipeline{Cleanup: true}, false)
+	if err := c.Process(manyServices(3)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_ = c.Process(nil)
+	}
+	if got := len(f.state()); got != 3 {
+		t.Errorf("after empty discoveries %d of 3 records remain, want 3 (held by the brake)", got)
+	}
+}
+
+func TestProcessLargeDropIsHeldThenDeleted(t *testing.T) {
+	f, srv := newFakeNetBird(t, zoneExample)
+	c := newTestClient(t, srv, config.Pipeline{Cleanup: true}, false)
+	now := time.Unix(1_000_000, 0)
+	c.guard.Now = func() time.Time { return now }
+	if err := c.Process(manyServices(25)); err != nil {
+		t.Fatal(err)
+	}
+	// The host set stays the same from here on: Process must keep syncing while deletions wait.
+	for range 3 {
+		_ = c.Process(manyServices(5))
+	}
+	if got := len(f.state()); got != 25 {
+		t.Fatalf("20 of 25 hosts gone: %d records remain before the hold ends, want 25", got)
+	}
+	now = now.Add(10 * time.Minute)
+	if err := c.Process(manyServices(5)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(f.state()); got != 5 {
+		t.Errorf("after the hold %d records remain, want 5", got)
+	}
+}
+
+func TestProcessHostMissingOneCycleIsKept(t *testing.T) {
+	// A recreated container misses one cycle; its record is deleted only if it stays gone.
+	f, srv := newFakeNetBird(t, zoneExample)
+	c := newTestClient(t, srv, config.Pipeline{Cleanup: true}, false)
+	all := manyServices(10)
+	if err := c.Process(all); err != nil {
+		t.Fatal(err)
+	}
+	f.resetCalls()
+	_ = c.Process(all[1:])
+	if got := f.writeCalls(); len(got) != 0 {
+		t.Errorf("a host missing for one cycle was deleted at once: %v", got)
+	}
+	_ = c.Process(all[1:])
+	if got := f.state(); len(got) != 9 || slices.Contains(got, "z1/web0.example.com=10.0.0.1(A)") {
+		t.Errorf("after the second cycle records = %v, want web0 deleted", got)
 	}
 }

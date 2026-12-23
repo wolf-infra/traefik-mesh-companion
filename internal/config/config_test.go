@@ -235,6 +235,16 @@ func TestLoad_Pipelines(t *testing.T) {
 				t.Error("DRY_RUN=yes must not run live")
 			}
 		}},
+		{"CLEANUP_FORCE reads ParseBool", map[string]string{"CLEANUP_FORCE": "T"}, func(t *testing.T, c *Config) {
+			if !c.CleanupForce {
+				t.Error("CLEANUP_FORCE=T must skip the brake")
+			}
+		}},
+		{"an unreadable CLEANUP_FORCE keeps the brake", map[string]string{"CLEANUP_FORCE": "yes"}, func(t *testing.T, c *Config) {
+			if c.CleanupForce {
+				t.Error("CLEANUP_FORCE=yes must not skip the brake")
+			}
+		}},
 		{"watcher is lowercased but not validated here", map[string]string{"WATCHER": "Podman"}, func(t *testing.T, c *Config) {
 			if c.Watcher != "podman" {
 				t.Errorf("watcher = %q", c.Watcher)
@@ -251,7 +261,7 @@ func TestLoad_Pipelines(t *testing.T) {
 			}
 		}},
 	}
-	keys := []string{"LOG_LEVEL", "DRY_RUN", "WATCHER", "MONITOR_PROVIDER", "INTERNAL_PROVIDER", "INTERNAL_FILTER_LABEL",
+	keys := []string{"LOG_LEVEL", "DRY_RUN", "CLEANUP_FORCE", "WATCHER", "MONITOR_PROVIDER", "INTERNAL_PROVIDER", "INTERNAL_FILTER_LABEL",
 		"INTERNAL_FILTER", "INTERNAL_CLEANUP", "EXTERNAL_PROVIDER", "EXTERNAL_FILTER_LABEL", "EXTERNAL_FILTER", "EXTERNAL_CLEANUP"}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -33,10 +33,12 @@ type Client struct {
 
 	lastHosts   map[string]bool
 	lastIgnored map[string]bool
+
+	guard core.DeleteGuard // delays and brakes cleanup
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration) *Client {
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration, cleanupForce bool) *Client {
 	nbCfg := LoadConfig()
 	if nbCfg == nil {
 		slog.Debug("NetBird configuration missing, skipping initialization")
@@ -51,6 +53,7 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration
 		zoneMap:     make(map[string]string),
 		resync:      resync,
 		now:         time.Now,
+		guard:       core.DeleteGuard{Name: "NetBird", Force: cleanupForce},
 	}
 }
 
@@ -98,8 +101,8 @@ func (c *Client) Process(services []core.Service) error {
 		}
 	}
 
-	// Otherwise, trigger API calls only if the hosts changed
-	if resync || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
+	// Otherwise, trigger API calls only if the hosts changed, or deletions are waiting their turn
+	if resync || c.guard.Pending() || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
 		err := c.Sync(activeHosts, ignoredHosts, c.nbCfg.Target, c.pipelineCfg.Cleanup)
 		if err == nil {
 			c.lastHosts, c.lastIgnored = activeHosts, ignoredHosts
@@ -133,18 +136,21 @@ func (c *Client) Sync(activeHosts map[string]bool, ignoredHosts map[string]bool,
 	}
 
 	var errs []error
+	var stale core.Cleanup
 	for zoneID := range zonesToSync {
-		if err := c.syncZone(zoneID, activeByZone[zoneID], ignoredByZone[zoneID], targetIP, cleanup); err != nil {
+		if err := c.syncZone(zoneID, activeByZone[zoneID], ignoredByZone[zoneID], targetIP, cleanup, &stale); err != nil {
 			slog.Error("Failed to sync NetBird zone", "zone_id", zoneID, "error", err)
 			errs = append(errs, err)
 		}
 	}
+	errs = append(errs, c.guard.Apply(stale))
 
 	// Returning the error keeps Process from caching this state, so the next run retries.
 	return errors.Join(errs...)
 }
 
-func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, targetIP string, cleanup bool) error {
+// syncZone creates and fixes the zone's records, and adds the owned records to remove to stale.
+func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, targetIP string, cleanup bool, stale *core.Cleanup) error {
 	var currentRecords []Record
 	if err := c.call(http.MethodGet, "/dns/zones/"+zoneID+"/records", nil, &currentRecords); err != nil {
 		return err
@@ -176,9 +182,10 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 
 	if cleanup {
 		for _, rec := range currentRecords {
-			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] {
-				if rec.Content == targetIP && rec.Type == "A" {
-					errs = append(errs, c.deleteRecord(rec.ID, rec.Name, zoneID))
+			if rec.Content == targetIP && rec.Type == "A" {
+				stale.Owned++
+				if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] {
+					stale.Delete(zoneID+"/"+rec.ID, func() error { return c.deleteRecord(rec.ID, rec.Name, zoneID) })
 				}
 			}
 		}

@@ -34,10 +34,12 @@ type Client struct {
 
 	lastHosts   map[string]bool
 	lastIgnored map[string]bool
+
+	guard core.DeleteGuard // delays and brakes cleanup
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration) *Client {
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration, cleanupForce bool) *Client {
 	cfCfg := LoadConfig()
 	if cfCfg == nil {
 		slog.Debug("Cloudflare configuration missing, skipping initialization")
@@ -46,6 +48,7 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration
 
 	c := newClient(cfCfg, pipelineCfg, exec)
 	c.resync = resync
+	c.guard.Force = cleanupForce
 	return c
 }
 
@@ -60,6 +63,7 @@ func newClient(cfCfg *Config, pipelineCfg *config.Pipeline, exec *core.Executor)
 		backoff:     time.Second,
 		zoneMap:     make(map[string]string),
 		now:         time.Now,
+		guard:       core.DeleteGuard{Name: "Cloudflare"},
 	}
 }
 
@@ -106,8 +110,8 @@ func (c *Client) Process(services []core.Service) error {
 		}
 	}
 
-	// Otherwise, trigger API calls only if the hosts changed
-	if resync || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
+	// Otherwise, trigger API calls only if the hosts changed, or deletions are waiting their turn
+	if resync || c.guard.Pending() || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
 		err := c.Sync(activeHosts, ignoredHosts, c.cfCfg.Target, c.pipelineCfg.Cleanup)
 		if err == nil {
 			c.lastHosts, c.lastIgnored = activeHosts, ignoredHosts
@@ -150,18 +154,21 @@ func (c *Client) Sync(activeHosts map[string]bool, ignoredHosts map[string]bool,
 
 	ctx := context.Background()
 	var errs []error
+	var stale core.Cleanup
 	for zoneID := range zonesToSync {
-		if err := c.syncZone(ctx, zoneID, activeByZone[zoneID], ignoredByZone[zoneID], target, recordType, cleanup); err != nil {
+		if err := c.syncZone(ctx, zoneID, activeByZone[zoneID], ignoredByZone[zoneID], target, recordType, cleanup, &stale); err != nil {
 			slog.Error("Failed to sync Cloudflare zone", "zone_id", zoneID, "error", err)
 			errs = append(errs, err)
 		}
 	}
+	errs = append(errs, c.guard.Apply(stale))
 
 	// Returning the error keeps Process from caching this state, so the next run retries.
 	return errors.Join(errs...)
 }
 
-func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, target string, recordType string, cleanup bool) error {
+// syncZone creates and fixes the zone's records, and adds the owned records to remove to stale.
+func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, target string, recordType string, cleanup bool, stale *core.Cleanup) error {
 	records, err := c.listRecords(ctx, zoneID)
 	if err != nil {
 		return err
@@ -198,10 +205,15 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 
 	if cleanup {
 		for _, rec := range records {
-			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] && rec.Content == target && rec.Type == recordType {
-				errs = append(errs, c.exec.Run("delete Cloudflare record", func() error {
-					return c.deleteRecord(ctx, zoneID, rec.ID)
-				}, "host", rec.Name))
+			if rec.Content == target && rec.Type == recordType {
+				stale.Owned++
+				if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] {
+					stale.Delete(zoneID+"/"+rec.ID, func() error {
+						return c.exec.Run("delete Cloudflare record", func() error {
+							return c.deleteRecord(ctx, zoneID, rec.ID)
+						}, "host", rec.Name)
+					})
+				}
 			}
 		}
 	}
