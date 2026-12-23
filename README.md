@@ -157,20 +157,22 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 
 ### Global & Pipeline Settings
 
+Boolean settings take `true`/`false` (also `1`/`0`, `t`/`f`), in any case. TMC refuses to start on a value it cannot read (a boolean, number or duration, an unknown provider name, a selected provider missing its settings) and logs which variable is wrong and what it accepts. At startup it logs one line per enabled pipeline with its effective settings, secrets left out.
+
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SYNC_INTERVAL` | `1m` | How often services are re-listed. DNS providers only call their API when the set of hosts changes. |
 | `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
-| `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
+| `DRY_RUN` | `false` | If true, logs API actions instead of executing them. The one exception to strict parsing: a value that is not a boolean (e.g. `yes`) means dry run, with a warning. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `none` | Provider for the internal network (e.g., `netbird`). |
-| `INTERNAL_FILTER_LABEL` | *(none)* | Label to filter internal routers on. Unset = every router is internal. |
-| `INTERNAL_FILTER` | `traefik` | Value(s) of `INTERNAL_FILTER_LABEL` that select a router (only used when the label is set). |
+| `INTERNAL_FILTER_LABEL` | *(none)* | Label to filter internal routers on, like `EXTERNAL_FILTER_LABEL`. Unset = every router is internal. |
+| `INTERNAL_FILTER` | *(none)* | Comma-separated values of `INTERNAL_FILTER_LABEL` that select a router, matched like `EXTERNAL_FILTER`. Set both or neither. |
 | `INTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned internal records. |
 | `EXTERNAL_PROVIDER` | `none` | Provider for the external network (e.g., `cloudflare`). |
 | `EXTERNAL_FILTER_LABEL` | Docker: `traefik.http.routers.*.entrypoints`<br>Kubernetes: `mesh.dns.external` | Label to filter external routers on. `*` is the router name; a key without `*` is read at service level. |
-| `EXTERNAL_FILTER` | Docker: `https`<br>Kubernetes: `true` | Comma-separated values; a router matches if its label value contains one of them. |
+| `EXTERNAL_FILTER` | Docker: `https`<br>Kubernetes: `true` | Comma-separated values. A router matches when one of the comma-separated items of its label value (e.g. its entrypoints) is exactly one of them, case-sensitive: `https` does not match `https-lan`. |
 | `EXTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned external records. |
 | `MONITOR_PROVIDER` | `none` | Monitoring provider: `kuma`, `gatus` or `none`. |
 
@@ -305,6 +307,14 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 * **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
 * **NetBird is no longer the default:** `INTERNAL_PROVIDER` now defaults to `none`. Set `INTERNAL_PROVIDER=netbird` to keep managing internal records in NetBird.
 * **Missing DNS credentials fail startup:** selecting `netbird` or `cloudflare` without its token and target now exits with an error naming the variables, instead of skipping the provider silently.
+* **Stricter configuration:** TMC now exits at startup, naming the variable and the accepted values, where 1.x warned or quietly used a default:
+  * an unknown `INTERNAL_PROVIDER`, `EXTERNAL_PROVIDER`, `MONITOR_PROVIDER`, `LOG_LEVEL` or `KUMA_COORDINATOR_MODE`;
+  * `MONITOR_PROVIDER=kuma` without `KUMA_URL`, `KUMA_USERNAME` and `KUMA_PASSWORD`, or `gatus` without `GATUS_BRIDGE_URL` (1.x skipped the monitor);
+  * a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`) it cannot read. Booleans now all accept `true`/`false`/`1`/`0` in any case: 1.x took only the exact string `true` for some, so `TRUE` or `1` used to mean false. `DRY_RUN` still falls back to dry run instead of failing;
+  * a `NETBIRD_TARGET_IP` that is not an IPv4 address (NetBird only gets `A` records);
+  * `INTERNAL_FILTER_LABEL` without `INTERNAL_FILTER`, or the reverse.
+* **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` now match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected routers on an `https-lan` entrypoint; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).
+* **Internal filter defaults removed:** 1.x defaulted to `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=traefik`. 2.0 sets neither, so every router is internal. To keep the 1.x selection, set both explicitly: `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=<your internal entrypoints>` (with exact matching, `traefik` now selects only an entrypoint named exactly `traefik`).
 
 ## 📦 Releases & Versioning
 
