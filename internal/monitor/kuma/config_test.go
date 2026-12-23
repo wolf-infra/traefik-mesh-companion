@@ -7,7 +7,7 @@ import (
 
 var kumaEnv = []string{
 	"KUMA_URL", "KUMA_USERNAME", "KUMA_PASSWORD", "KUMA_AUTO_ENABLE", "KUMA_AUTOSETUP",
-	"KUMA_COORDINATOR_MODE", "KUMA_COORDINATOR_URL", "KUMA_COORDINATOR_PORT",
+	"KUMA_COORDINATOR_MODE", "KUMA_COORDINATOR_URL", "KUMA_COORDINATOR_PORT", "KUMA_COORDINATOR_TOKEN",
 	"KUMA_GLOBAL_STATUS_PAGE", "KUMA_GLOBAL_STATUS_PAGE_DOMAIN", "KUMA_DEFAULT_TAGS",
 	"KUMA_DEFAULT_INTERVAL", "KUMA_DEFAULT_MAX_RETRIES", "KUMA_DEFAULT_RETRY_INTERVAL",
 	"KUMA_DEFAULT_MAX_REDIRECTS", "KUMA_DEFAULT_ACCEPTED_STATUS_CODES",
@@ -62,6 +62,7 @@ func TestLoadConfigOverrides(t *testing.T) {
 		"KUMA_COORDINATOR_MODE":              "SERVER",
 		"KUMA_COORDINATOR_URL":               "http://roma:8081",
 		"KUMA_COORDINATOR_PORT":              "8081",
+		"KUMA_COORDINATOR_TOKEN":             "s3cret",
 		"KUMA_GLOBAL_STATUS_PAGE":            "home-lab",
 		"KUMA_GLOBAL_STATUS_PAGE_DOMAIN":     "status.example.com",
 		"KUMA_DEFAULT_TAGS":                  "roma, prod:red",
@@ -73,7 +74,7 @@ func TestLoadConfigOverrides(t *testing.T) {
 	})
 	want := &Config{
 		URL: "http://kuma", Username: "u", Password: "p", AutoEnable: true, Autosetup: true,
-		CoordinatorMode: "server", CoordinatorURL: "http://roma:8081", CoordinatorPort: "8081",
+		CoordinatorMode: "server", CoordinatorURL: "http://roma:8081", CoordinatorPort: "8081", CoordinatorToken: "s3cret",
 		GlobalStatusPageSlug: "home-lab", GlobalStatusPageDomain: "status.example.com",
 		DefaultTags:     []string{"roma", "prod:red"},
 		DefaultInterval: 30, DefaultMaxRetries: 5, DefaultRetryInterval: 15, DefaultMaxRedirects: 10,
@@ -84,7 +85,7 @@ func TestLoadConfigOverrides(t *testing.T) {
 	}
 }
 
-func TestCheckAutosetup(t *testing.T) {
+func TestCheckConfig(t *testing.T) {
 	tests := []struct {
 		name    string
 		env     map[string]string
@@ -95,12 +96,17 @@ func TestCheckAutosetup(t *testing.T) {
 		{"on with credentials", map[string]string{"KUMA_AUTOSETUP": "true", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p"}, false},
 		{"on without username", map[string]string{"KUMA_AUTOSETUP": "true", "KUMA_PASSWORD": "p"}, true},
 		{"on without password", map[string]string{"KUMA_AUTOSETUP": "true", "KUMA_USERNAME": "u"}, true},
+		{"standalone client needs no token", map[string]string{"KUMA_COORDINATOR_MODE": "client"}, false},
+		{"server without token", map[string]string{"KUMA_COORDINATOR_MODE": "SERVER"}, true},
+		{"server with token", map[string]string{"KUMA_COORDINATOR_MODE": "server", "KUMA_COORDINATOR_TOKEN": "t"}, false},
+		{"remote client without token", map[string]string{"KUMA_COORDINATOR_URL": "http://roma:8081"}, true},
+		{"remote client with token", map[string]string{"KUMA_COORDINATOR_URL": "http://roma:8081", "KUMA_COORDINATOR_TOKEN": "t"}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			setEnv(t, tc.env)
-			if err := CheckAutosetup(); (err != nil) != tc.wantErr {
-				t.Errorf("CheckAutosetup() = %v, want error %v", err, tc.wantErr)
+			if err := CheckConfig(); (err != nil) != tc.wantErr {
+				t.Errorf("CheckConfig() = %v, want error %v", err, tc.wantErr)
 			}
 		})
 	}

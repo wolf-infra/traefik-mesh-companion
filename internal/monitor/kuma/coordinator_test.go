@@ -65,27 +65,39 @@ func TestStartServerFailsOnABadPort(t *testing.T) {
 }
 
 func TestHandleAttach(t *testing.T) {
+	const good = "Bearer s3cret"
+	huge := `{"monitor_name": "` + strings.Repeat("x", maxAttachBody) + `"}`
 	tests := []struct {
-		name       string
-		method     string
-		body       string
-		queueFull  bool
-		wantStatus int
-		wantQueued int
+		name        string
+		method      string
+		auth        string
+		serverToken string
+		body        string
+		queueFull   bool
+		wantStatus  int
+		wantQueued  int
 	}{
-		{"accepts a valid request", http.MethodPost, `{"monitor_id": 7, "monitor_name": "web"}`, false, http.StatusAccepted, 1},
-		{"rejects other methods", http.MethodGet, "", false, http.StatusMethodNotAllowed, 0},
-		{"rejects malformed JSON", http.MethodPost, `{nope`, false, http.StatusBadRequest, 0},
-		{"reports a full queue", http.MethodPost, `{"monitor_id": 7}`, true, http.StatusServiceUnavailable, 1},
+		{"accepts a valid request", http.MethodPost, good, "s3cret", `{"monitor_id": 7, "monitor_name": "web"}`, false, http.StatusAccepted, 1},
+		{"rejects other methods", http.MethodGet, good, "s3cret", "", false, http.StatusMethodNotAllowed, 0},
+		{"rejects a missing token", http.MethodPost, "", "s3cret", `{"monitor_id": 7}`, false, http.StatusUnauthorized, 0},
+		{"rejects a wrong token", http.MethodPost, "Bearer nope", "s3cret", `{"monitor_id": 7}`, false, http.StatusUnauthorized, 0},
+		{"rejects everything when the server has no token", http.MethodPost, "Bearer ", "", `{"monitor_id": 7}`, false, http.StatusUnauthorized, 0},
+		{"rejects malformed JSON", http.MethodPost, good, "s3cret", `{nope`, false, http.StatusBadRequest, 0},
+		{"rejects an oversized body", http.MethodPost, good, "s3cret", huge, false, http.StatusBadRequest, 0},
+		{"reports a full queue", http.MethodPost, good, "s3cret", `{"monitor_id": 7}`, true, http.StatusServiceUnavailable, 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &Coordinator{cfg: baseConfig(), attachQueue: make(chan AttachPayload, 1)}
+			cfg := baseConfig()
+			cfg.CoordinatorToken = tc.serverToken
+			c := &Coordinator{cfg: cfg, attachQueue: make(chan AttachPayload, 1)}
 			if tc.queueFull {
 				c.attachQueue <- AttachPayload{}
 			}
+			req := httptest.NewRequest(tc.method, "/api/kuma/attach", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", tc.auth)
 			rec := httptest.NewRecorder()
-			c.handleAttach(rec, httptest.NewRequest(tc.method, "/api/kuma/attach", strings.NewReader(tc.body)))
+			c.handleAttach(rec, req)
 			if rec.Code != tc.wantStatus {
 				t.Errorf("status = %d, want %d", rec.Code, tc.wantStatus)
 			}
@@ -116,7 +128,8 @@ func TestRequestAttachForwardsToTheServer(t *testing.T) {
 		mu.Lock()
 		received = append(received, p)
 		mu.Unlock()
-		if r.URL.Path != "/api/kuma/attach" || r.Header.Get("Content-Type") != "application/json" {
+		if r.URL.Path != "/api/kuma/attach" || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Authorization") != "Bearer s3cret" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -125,7 +138,7 @@ func TestRequestAttachForwardsToTheServer(t *testing.T) {
 	defer srv.Close()
 
 	cfg := baseConfig()
-	cfg.CoordinatorMode, cfg.CoordinatorURL = "client", srv.URL
+	cfg.CoordinatorMode, cfg.CoordinatorURL, cfg.CoordinatorToken = "client", srv.URL, "s3cret"
 	c := &Coordinator{cfg: cfg, attachQueue: make(chan AttachPayload, 1), http: srv.Client()}
 
 	c.RequestAttach(attachFor(9)) // accepted

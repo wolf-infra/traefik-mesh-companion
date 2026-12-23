@@ -45,6 +45,7 @@ services:
 
       # --- Internal Pipeline (NetBird) ---
       - INTERNAL_PROVIDER=netbird
+      - INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints  # without it every router is internal
       - INTERNAL_FILTER=internal
       - INTERNAL_CLEANUP=true
       - NETBIRD_API_TOKEN=your_netbird_token
@@ -59,7 +60,7 @@ services:
 
       # --- Monitoring (Uptime Kuma) ---
       - MONITOR_PROVIDER=kuma
-      - KUMA_URL=[http://kuma.your-address.ca](http://kuma.your-address.ca)
+      - KUMA_URL=http://kuma.your-address.ca
       - KUMA_USERNAME=admin
       - KUMA_PASSWORD=${KUMA_PASS}
       - KUMA_AUTO_ENABLE=true
@@ -114,25 +115,27 @@ metadata:
     mesh.kuma.url: "/health"     # same overrides as Docker labels
 ```
 
-The companion never touches certificates: cert-manager (or whatever you use) keeps owning TLS. With a single replica, set `KUMA_COORDINATOR_MODE=server` (the manifest does).
+The companion never touches certificates: cert-manager (or whatever you use) keeps owning TLS. A single replica needs no coordinator settings: with no `KUMA_COORDINATOR_URL` it manages status pages itself and opens no port.
 
 ## 🌐 Advanced Setup: Distributed Mesh (Coordinator Pattern)
 
 When running the companion across multiple edge servers (e.g., `roma`, `firenze`), you will encounter an Uptime Kuma API race condition if all nodes attempt to write to the Status Page UI simultaneously. 
 
-To fix this, the companion features a built-in **Coordinator Server**. Designate one server as the Master (`server`), and all others as `client`. Clients will provision their monitors locally, but forward their UI layout instructions to the server to process sequentially.
+To fix this, the companion features a built-in **Coordinator Server**. Designate one server as the Master (`server`), and all others as `client`. Clients will provision their monitors locally, but forward their UI layout instructions to the server to process sequentially. Every node needs the same `KUMA_COORDINATOR_TOKEN` (any long random string, e.g. `openssl rand -hex 32`): the server rejects requests without it, and TMC refuses to start in either role without one.
 
 **Node 1 (The Server / Hub):**
 ```yaml
       # Bind port 8081 for incoming client requests
       KUMA_COORDINATOR_MODE: "server"
       KUMA_COORDINATOR_PORT: "8081"
+      KUMA_COORDINATOR_TOKEN: "${COORDINATOR_TOKEN}"
 ```
 
 **Node 2+ (The Clients / Workers):**
 ```yaml
       # Clients default to "client" mode. Just point them to the hub.
       KUMA_COORDINATOR_URL: "http://<SERVER_IP>:8081"
+      KUMA_COORDINATOR_TOKEN: "${COORDINATOR_TOKEN}"
 ```
 
 ## Configuration Reference
@@ -142,7 +145,7 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SYNC_INTERVAL` | `1m` | Interval for the full background synchronization loop. |
-| `DRY_RUN` | `false` | If true, logs API actions instead of executing them. |
+| `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `netbird` | Provider for the internal network. Set to `none` to disable. |
@@ -170,6 +173,7 @@ These environment variables define the Global Defaults enforced across the mesh 
 | `KUMA_COORDINATOR_MODE`| `client` | Determines if this instance processes the queue (`server`) or delegates (`client`). |
 | `KUMA_COORDINATOR_URL` | - | The URL of the Master Coordinator (e.g., `http://roma:8081`). |
 | `KUMA_COORDINATOR_PORT`| `8080` | The port the Coordinator listens on (if acting as `server`). |
+| `KUMA_COORDINATOR_TOKEN` | - | Shared secret between the coordinator server and its clients. Required in `server` mode and on any client with `KUMA_COORDINATOR_URL`. |
 | `KUMA_GLOBAL_STATUS_PAGE` | `none` | Default status page slug for all new monitors (auto-created). |
 | `KUMA_GLOBAL_STATUS_PAGE_DOMAIN` | - | Auto-enforces a clean URL mapping (FQDN only, no `https://`) on the global page. |
 | `KUMA_DEFAULT_TAGS` | - | Comma-separated list of tags to inject into every monitor created by this node (e.g., `roma`, `prod:red`). |
@@ -226,6 +230,10 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 * `managed=false`: Ignore this router everywhere. Its DNS records are left untouched (never created, never cleaned up) and it gets no monitor.
 * `dns.internal`: `true/false` to force-enable/disable internal Mesh DNS sync, regardless of the filter.
 * `dns.external`: `true/false` to force-enable/disable public Cloudflare sync, regardless of the filter.
+
+## Upgrading to 2.0
+
+* **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
 
 ## 📦 Releases & Versioning
 

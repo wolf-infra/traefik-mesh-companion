@@ -3,6 +3,7 @@ package kuma
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -80,8 +81,13 @@ func (c *Coordinator) handleAttach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if c.cfg.CoordinatorToken == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.cfg.CoordinatorToken)) != 1 {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+
 	var payload AttachPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAttachBody)).Decode(&payload); err != nil {
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		return
 	}
@@ -93,12 +99,22 @@ func (c *Coordinator) handleAttach(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// maxAttachBody caps a request: a real one is a few hundred bytes.
+const maxAttachBody = 64 << 10
+
 func (c *Coordinator) startServer() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/kuma/attach", c.handleAttach)
+	srv := &http.Server{
+		Addr:              ":" + c.cfg.CoordinatorPort,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+	}
 
 	slog.Info("Starting Kuma Coordinator Master API", "port", c.cfg.CoordinatorPort)
-	if err := http.ListenAndServe(":"+c.cfg.CoordinatorPort, mux); err != nil {
+	if err := srv.ListenAndServe(); err != nil {
 		slog.Error("Coordinator server failed", "error", err)
 	}
 }
@@ -113,7 +129,14 @@ func (c *Coordinator) RequestAttach(payload AttachPayload) {
 	body, _ := json.Marshal(payload)
 	url := c.cfg.CoordinatorURL + "/api/kuma/attach"
 
-	resp, err := c.http.Post(url, "application/json", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		slog.Error("Invalid KUMA_COORDINATOR_URL", "url", url, "error", err)
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.cfg.CoordinatorToken)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		slog.Error("Client failed to reach Coordinator Server", "url", url, "error", err)
 		return
