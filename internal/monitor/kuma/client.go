@@ -42,6 +42,12 @@ func New(exec *core.Executor) *Client {
 		return nil
 	}
 
+	return newClient(cfg, exec)
+}
+
+// newClient builds a Client from cfg and starts connecting. The contract test uses it too, so
+// it exercises the same wiring (coordinator included) as production.
+func newClient(cfg *Config, exec *core.Executor) *Client {
 	c := &Client{
 		cfg:     cfg,
 		exec:    exec,

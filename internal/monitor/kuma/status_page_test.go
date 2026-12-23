@@ -276,7 +276,9 @@ func TestProcessStatusPages(t *testing.T) {
 			m := newPages(f, "home", "")
 			_ = m.SyncState(context.Background())
 			f.takeCalls()
-			m.ProcessStatusPages(context.Background(), tc.monitorID, "mon", nil, tc.labels)
+			if _, err := m.ProcessStatusPages(context.Background(), tc.monitorID, "mon", nil, tc.labels); err != nil {
+				t.Fatal(err)
+			}
 			if got := f.layout("home"); !reflect.DeepEqual(got, tc.wantLayout) {
 				t.Errorf("layout = %v, want %v", got, tc.wantLayout)
 			}
@@ -289,7 +291,9 @@ func TestProcessStatusPages(t *testing.T) {
 	t.Run("creates pages listed in labels", func(t *testing.T) {
 		f := newFakeKuma()
 		m := newPages(f, "none", "")
-		m.ProcessStatusPages(context.Background(), 5, "mon", nil, map[string]string{"mesh.kuma.pages": "ops:Infra"})
+		if _, err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, map[string]string{"mesh.kuma.pages": "ops:Infra"}); err != nil {
+			t.Fatal(err)
+		}
 		if got, want := f.layout("ops"), []string{"Infra: 5"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("layout = %v, want %v", got, want)
 		}
@@ -317,7 +321,9 @@ func TestProcessStatusPages(t *testing.T) {
 			t.Errorf("ProcessStatusPages() = %v, want %v", err, errInjected)
 		}
 		delete(f.fail, "SaveStatusPage")
-		m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil)
+		if _, err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil); err != nil {
+			t.Fatal(err)
+		}
 		if got, want := f.layout("home"), []string{"Services: 1 5"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("layout = %v, want %v", got, want)
 		}
@@ -331,7 +337,9 @@ func TestUnknownGroupsAreNeverWiped(t *testing.T) {
 		f.addPage("home", groupOf("Existing", 1))
 		f.fail["GetStatusPageGroups"] = errInjected
 		m := newPages(f, "home", "")
-		m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil)
+		if _, err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil); err != nil {
+			t.Fatal(err)
+		}
 		if f.countCalls("SaveStatusPage") != 0 {
 			t.Error("saved a page whose groups were unknown")
 		}
@@ -368,14 +376,18 @@ func TestStatusPageSaveKeepsChangesMadeOutsideTMC(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("home", groupOf("Services", 1))
 		m := newPages(f, "home", "")
-		m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{})
+		if _, err := m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{}); err != nil {
+			t.Fatal(err)
+		}
 		f.editInUI("home", func(p *statuspage.StatusPage) {
 			g := groupOf("Manual", 50)
 			g.ID = 999
 			p.PublicGroupList = append(p.PublicGroupList, g)
 		})
 
-		m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{})
+		if _, err := m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{}); err != nil {
+			t.Fatal(err)
+		}
 
 		if got, want := f.layout("home"), []string{"Services: 1 2 3", "Manual: 50"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("layout = %v, want %v", got, want)
@@ -386,12 +398,16 @@ func TestStatusPageSaveKeepsChangesMadeOutsideTMC(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("home", groupOf("Services", 1))
 		m := newPages(f, "home", "")
-		m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{})
+		if _, err := m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{}); err != nil {
+			t.Fatal(err)
+		}
 		f.editInUI("home", func(p *statuspage.StatusPage) {
 			p.PublicGroupList[0].MonitorList = append(p.PublicGroupList[0].MonitorList, statuspage.PublicMonitor{ID: 50})
 		})
 
-		m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{"mesh.kuma.group": "Other"})
+		if _, err := m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{"mesh.kuma.group": "Other"}); err != nil {
+			t.Fatal(err)
+		}
 
 		if got, want := f.layout("home"), []string{"Services: 1 2 50", "Other: 3"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("layout = %v, want %v", got, want)
@@ -402,12 +418,16 @@ func TestStatusPageSaveKeepsChangesMadeOutsideTMC(t *testing.T) {
 		f := newFakeKuma()
 		f.addPage("home", groupOf("Services", 1))
 		m := newPages(f, "home", "")
-		m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{})
+		if _, err := m.ProcessStatusPages(ctx, 2, "svc", nil, map[string]string{}); err != nil {
+			t.Fatal(err)
+		}
 		f.editInUI("home", func(p *statuspage.StatusPage) {
 			p.DomainNameList = append(p.DomainNameList, "manual.example.com")
 		})
 
-		m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{})
+		if _, err := m.ProcessStatusPages(ctx, 3, "svc", nil, map[string]string{}); err != nil {
+			t.Fatal(err)
+		}
 
 		if got, want := f.domains("home"), []string{"manual.example.com"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("domains = %v, want %v", got, want)
@@ -423,7 +443,9 @@ func TestStatusPageSaveKeepsChangesMadeOutsideTMC(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		server.ProcessStatusPages(ctx, 7, "svc", nil, map[string]string{})
+		if _, err := server.ProcessStatusPages(ctx, 7, "svc", nil, map[string]string{}); err != nil {
+			t.Fatal(err)
+		}
 		if err := client.BindDomain(ctx, "home", "status.example.com"); err != nil {
 			t.Fatal(err)
 		}
@@ -448,7 +470,10 @@ func TestStatusPageConcurrentUpdatesAreNotLost(t *testing.T) {
 	go func() { // coordinator processQueue
 		defer wg.Done()
 		for i := range n {
-			m.ProcessStatusPages(ctx, int64(i+1), "svc", nil, map[string]string{})
+			if _, err := m.ProcessStatusPages(ctx, int64(i+1), "svc", nil, map[string]string{}); err != nil {
+				t.Error(err) // not Fatal: this is not the test goroutine
+				return
+			}
 		}
 	}()
 	go func() { // watcher: sync + domain binding

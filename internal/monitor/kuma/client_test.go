@@ -584,7 +584,11 @@ func TestServerCoordinatorFollowsReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener address %v is not TCP", l.Addr())
+	}
+	port := fmt.Sprint(addr.Port)
 	_ = l.Close()
 
 	cfg := baseConfig()
