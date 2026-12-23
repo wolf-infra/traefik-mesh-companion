@@ -2,6 +2,7 @@ package kuma
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -23,20 +24,25 @@ func NewStatusPageManager(client kumaAPI, cfg *Config) *StatusPageManager {
 	return &StatusPageManager{client: client, cfg: cfg}
 }
 
-// ProcessStatusPages handles the "Clean URL" logic and monitor attachment
-func (m *StatusPageManager) ProcessStatusPages(ctx context.Context, monitorID int64, monitorName string, svcHosts []string, labels map[string]string) {
+// ProcessStatusPages handles the "Clean URL" logic and monitor attachment, and reports whether
+// it saved a change. A page that fails does not stop the others; their errors are joined.
+func (m *StatusPageManager) ProcessStatusPages(ctx context.Context, monitorID int64, monitorName string, svcHosts []string, labels map[string]string) (bool, error) {
 	if strings.ToLower(labels["mesh.kuma.hide_status"]) == "true" {
-		return
+		return false, nil
 	}
 
+	changed := false
+	var errs []error
 	for pageSlug, targetGroupName := range m.getPagesFromLabels(labels) {
-		err := m.updatePage(ctx, pageSlug, func(page *statuspage.StatusPage) bool {
+		saved, err := m.updatePage(ctx, pageSlug, func(page *statuspage.StatusPage) bool {
 			return attachToGroup(page, monitorID, targetGroupName)
 		})
+		changed = changed || saved
 		if err != nil {
-			slog.Error("Failed to update status page layout", "page", pageSlug, "error", err)
+			errs = append(errs, fmt.Errorf("updating status page %q layout: %w", pageSlug, err))
 		}
 	}
+	return changed, errors.Join(errs...)
 }
 
 // SyncState enforces the global status page's domain mapping
@@ -62,29 +68,31 @@ func (m *StatusPageManager) ensurePage(ctx context.Context, slug string) (*statu
 }
 
 // updatePage creates the page if missing, applies edit to its current state in Kuma and saves
-// it if edit reports a change. Saving replaces the whole page (Kuma deletes every group not in
+// it if edit reports a change, reporting whether it saved. Saving replaces the whole page (Kuma deletes every group not in
 // the list), so the page and its groups are read fresh, under m.mu, right before each save.
-func (m *StatusPageManager) updatePage(ctx context.Context, slug string, edit func(*statuspage.StatusPage) bool) error {
+func (m *StatusPageManager) updatePage(ctx context.Context, slug string, edit func(*statuspage.StatusPage) bool) (bool, error) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	page, err := m.ensurePage(ctx, slug)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// GetStatusPage never returns groups: read them separately, or don't save at all.
 	groups, err := m.client.GetStatusPageGroups(ctx, slug)
 	if err != nil {
-		return fmt.Errorf("current groups unknown, saving would wipe them: %w", err)
+		return false, fmt.Errorf("current groups unknown, saving would wipe them: %w", err)
 	}
 	page.PublicGroupList = groups
 
 	if !edit(page) {
-		return nil
+		return false, nil
 	}
-	_, err = m.client.SaveStatusPage(ctx, page)
-	return err
+	if _, err := m.client.SaveStatusPage(ctx, page); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // BindDomain attaches a domain to a status page, creating the page if missing
@@ -92,7 +100,7 @@ func (m *StatusPageManager) BindDomain(ctx context.Context, slug string, domain 
 	// Safety: Strip protocol if user accidentally included it in env
 	cleanHost := strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://")
 
-	return m.updatePage(ctx, slug, func(page *statuspage.StatusPage) bool {
+	_, err := m.updatePage(ctx, slug, func(page *statuspage.StatusPage) bool {
 		if slices.Contains(page.DomainNameList, cleanHost) {
 			return false
 		}
@@ -100,6 +108,7 @@ func (m *StatusPageManager) BindDomain(ctx context.Context, slug string, domain 
 		page.DomainNameList = append(page.DomainNameList, cleanHost)
 		return true
 	})
+	return err
 }
 
 // attachToGroup moves the monitor into groupName on the page, reporting whether it changed.

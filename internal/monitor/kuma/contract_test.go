@@ -88,8 +88,7 @@ func TestContractKumaAutosetup(t *testing.T) {
 // connect builds a Client the way production does and waits for the background connection.
 func connect(t *testing.T, cfg *Config) *Client {
 	t.Helper()
-	c := &Client{cfg: cfg, exec: core.NewExecutor(false), dial: dialKuma, tracked: map[string]int64{}}
-	_ = c.ensureConnected()
+	c := newClient(cfg, core.NewExecutor(false))
 	deadline := time.Now().Add(time.Minute)
 	for c.ensureConnected() != nil {
 		if time.Now().After(deadline) {

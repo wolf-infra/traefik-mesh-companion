@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
+	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	meshmonitor "github.com/wolf-361/traefik-mesh-companion/internal/monitor"
@@ -21,7 +23,7 @@ type Client struct {
 	client        kumaAPI
 	statusManager *StatusPageManager
 	tagManager    *TagManager
-	coordinator   *Coordinator
+	coordinator   *Coordinator // one for the process lifetime: it outlives reconnects
 
 	// tracked maps URL+name to a monitor ID, so a router resolving to an existing monitor
 	// (from Kuma or created earlier) reuses it instead of creating a duplicate.
@@ -30,6 +32,7 @@ type Client struct {
 	mu         sync.Mutex
 	connecting bool
 	synced     bool
+	lost       atomic.Bool // the coordinator saw the connection drop: the next cycle reconnects
 }
 
 func New(exec *core.Executor) *Client {
@@ -39,6 +42,12 @@ func New(exec *core.Executor) *Client {
 		return nil
 	}
 
+	return newClient(cfg, exec)
+}
+
+// newClient builds a Client from cfg and starts connecting. The contract test uses it too, so
+// it exercises the same wiring (coordinator included) as production.
+func newClient(cfg *Config, exec *core.Executor) *Client {
 	c := &Client{
 		cfg:     cfg,
 		exec:    exec,
@@ -48,6 +57,7 @@ func New(exec *core.Executor) *Client {
 	if cfg.Autosetup {
 		c.dial = dialKumaAutosetup
 	}
+	c.coordinator = NewCoordinator(cfg, c.statusPages, c.connectionLost)
 
 	_ = c.ensureConnected()
 	return c
@@ -84,7 +94,6 @@ func (c *Client) ensureConnected() error {
 
 		c.client = client
 		c.statusManager = NewStatusPageManager(client, c.cfg)
-		c.coordinator = NewCoordinator(c.cfg, c.statusManager)
 		c.tagManager = NewTagManager(client, c.cfg)
 		c.synced = false
 		slog.Info("Successfully connected to Uptime Kuma")
@@ -93,15 +102,30 @@ func (c *Client) ensureConnected() error {
 	return fmt.Errorf("connection started in background")
 }
 
+// resetClient drops the connection, so the next ensureConnected dials again and re-syncs.
 func (c *Client) resetClient() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	old := c.client
 	c.client = nil
 	c.statusManager = nil
-	c.coordinator = nil
 	c.tagManager = nil
 	c.synced = false
+	c.mu.Unlock()
+
+	if old != nil {
+		_ = old.Disconnect() // dead or unwanted either way: nothing to do if it fails
+	}
 }
+
+// statusPages returns the current connection's StatusPageManager, nil while disconnected.
+func (c *Client) statusPages() *StatusPageManager {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.statusManager
+}
+
+// connectionLost marks the connection dead from another goroutine; the next Process resets it.
+func (c *Client) connectionLost() { c.lost.Store(true) }
 
 func (c *Client) Name() string { return "Uptime Kuma" }
 
@@ -141,6 +165,7 @@ func (c *Client) doSync() error {
 	if err := c.tagManager.SyncState(context.Background()); err != nil {
 		slog.Warn("Failed to sync tags", "error", err)
 	}
+	c.coordinator.forgetAll()
 
 	c.mu.Lock()
 	c.synced = true
@@ -151,6 +176,9 @@ func (c *Client) doSync() error {
 }
 
 func (c *Client) Process(services []core.Service) error {
+	if c.lost.Swap(false) {
+		c.resetClient()
+	}
 	if err := c.ensureConnected(); err != nil {
 		return nil // still connecting: the next cycle picks it up
 	}
@@ -172,7 +200,7 @@ func (c *Client) Process(services []core.Service) error {
 			if bindingSlug := getMeshLabel(svc, router.Name, "status_page_binding"); bindingSlug != "" && len(router.Hosts) > 0 {
 				domain := router.Hosts[0]
 				if err := c.statusManager.BindDomain(ctx, bindingSlug, domain); err != nil {
-					slog.Warn("Failed to bind domain", "slug", bindingSlug, "domain", domain, "error", err)
+					errs = append(errs, fmt.Errorf("binding %s to status page %q: %w", domain, bindingSlug, err))
 				}
 			}
 
@@ -192,12 +220,15 @@ func (c *Client) Process(services []core.Service) error {
 			if !exists {
 				err := c.exec.Run("create Uptime Kuma monitor", func() error {
 					id, err := c.client.CreateMonitor(ctx, httpMonitor)
-					if err != nil {
-						return err
+					if id != 0 { // also returned with ErrUpdateEventTimeout: the monitor exists
+						monitorID = id
+						c.tracked[dedupeKey] = id
 					}
-					monitorID = id
-					c.tracked[dedupeKey] = id
-					return nil
+					if errors.Is(err, kumaClient.ErrUpdateEventTimeout) && !errors.Is(err, kumaClient.ErrConnectionLost) {
+						slog.Info("Monitor created, Kuma's confirmation did not arrive in time", "name", httpMonitor.Name, "id", id)
+						return nil
+					}
+					return err
 				}, "name", httpMonitor.Name)
 				if err != nil {
 					errs = append(errs, err)
@@ -206,7 +237,9 @@ func (c *Client) Process(services []core.Service) error {
 			}
 
 			if monitorID != 0 { // 0 in dry run: nothing to tag or attach
-				c.tagManager.ProcessTags(ctx, monitorID, svc.Labels)
+				if err := c.tagManager.ProcessTags(ctx, monitorID, svc.Labels); err != nil {
+					errs = append(errs, err)
+				}
 				c.coordinator.RequestAttach(AttachPayload{
 					MonitorID:   monitorID,
 					MonitorName: httpMonitor.Name,
@@ -216,5 +249,11 @@ func (c *Client) Process(services []core.Service) error {
 			}
 		}
 	}
-	return errors.Join(errs...)
+
+	err := errors.Join(errs...)
+	if errors.Is(err, kumaClient.ErrConnectionLost) {
+		// The library does not reconnect a dropped connection: dial a new one next cycle.
+		c.resetClient()
+	}
+	return err
 }

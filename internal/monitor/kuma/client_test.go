@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
+	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
 )
@@ -43,7 +45,7 @@ func TestNew(t *testing.T) {
 		t.Setenv("KUMA_PASSWORD", "p")
 		exec := core.NewExecutor(true)
 		c := New(exec)
-		if c == nil || c.exec != exec || c.tracked == nil || c.dial == nil {
+		if c == nil || c.exec != exec || c.tracked == nil || c.dial == nil || c.coordinator == nil {
 			t.Fatalf("client not wired: %+v", c)
 		}
 		waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return !c.connecting })
@@ -186,7 +188,7 @@ func TestEnsureConnected(t *testing.T) {
 		}
 		close(release)
 		waitFor(t, func() bool { return c.ensureConnected() == nil })
-		if c.statusManager == nil || c.tagManager == nil || c.coordinator == nil || c.synced {
+		if c.statusManager == nil || c.tagManager == nil || c.synced {
 			t.Errorf("managers not built after connecting: %+v", c)
 		}
 	})
@@ -246,6 +248,29 @@ func TestSyncState(t *testing.T) {
 		}
 		if !c.synced {
 			t.Error("synced not set")
+		}
+	})
+
+	t.Run("puts back on resync a monitor moved by hand", func(t *testing.T) {
+		f := newFakeKuma()
+		c := connectedClient(t, f, baseConfig(), false)
+		app := []core.Service{enabled("app", "Host(`app.example.com`)", "mesh.kuma.pages", "home:Apps")}
+		if err := c.Process(app); err != nil {
+			t.Fatal(err)
+		}
+		drain(c)
+		id := c.tracked["https://app.example.comapp (app)"]
+		f.addPage("home", groupOf("Apps"), groupOf("Elsewhere", id)) // moved in the Kuma UI
+
+		if err := c.SyncState(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Process(app); err != nil {
+			t.Fatal(err)
+		}
+		drain(c)
+		if got, want := f.layout("home"), []string{"Apps: " + itoa(id), "Elsewhere:"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("layout = %v, want %v", got, want)
 		}
 	})
 
@@ -421,6 +446,22 @@ func TestProcess(t *testing.T) {
 		}
 	})
 
+	t.Run("a failed tag is reported, the monitor is still placed", func(t *testing.T) {
+		f := newFakeKuma()
+		f.fail["CreateTag"] = errInjected
+		cfg := baseConfig()
+		cfg.DefaultTags = []string{"roma"}
+		cfg.GlobalStatusPageSlug = "home"
+		c := connectedClient(t, f, cfg, false)
+		if err := c.Process([]core.Service{web}); !errors.Is(err, errInjected) {
+			t.Errorf("Process() = %v, want %v", err, errInjected)
+		}
+		drain(c)
+		if got := f.layout("home"); len(got) != 1 {
+			t.Errorf("layout = %v, want the monitor placed", got)
+		}
+	})
+
 	t.Run("status_page_binding maps the router host to the page", func(t *testing.T) {
 		f := newFakeKuma()
 		c := connectedClient(t, f, baseConfig(), false)
@@ -438,13 +479,13 @@ func TestProcess(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed binding does not stop monitoring", func(t *testing.T) {
+	t.Run("a failed binding is reported but does not stop monitoring", func(t *testing.T) {
 		f := newFakeKuma()
 		f.fail["AddStatusPage"] = errInjected
 		c := connectedClient(t, f, baseConfig(), false)
 		bound := enabled("s", "Host(`s.example.com`)", "mesh.kuma.status_page_binding", "public")
-		if err := c.Process([]core.Service{bound}); err != nil {
-			t.Fatal(err)
+		if err := c.Process([]core.Service{bound}); !errors.Is(err, errInjected) {
+			t.Errorf("Process() = %v, want %v", err, errInjected)
 		}
 		if len(f.monitorNames()) != 1 {
 			t.Errorf("monitors = %v", f.monitorNames())
@@ -456,13 +497,189 @@ func TestResetClient(t *testing.T) {
 	f := newFakeKuma()
 	c := connectedClient(t, f, baseConfig(), false)
 	c.synced = true
+	coordinator := c.coordinator
 	c.resetClient()
-	if c.client != nil || c.statusManager != nil || c.tagManager != nil || c.coordinator != nil || c.synced {
+	if c.client != nil || c.statusManager != nil || c.tagManager != nil || c.synced {
 		t.Errorf("resetClient left state behind: %+v", c)
+	}
+	if c.coordinator != coordinator {
+		t.Error("resetClient must keep the coordinator: it outlives connections")
+	}
+	if f.countCalls("Disconnect") != 1 {
+		t.Error("resetClient must disconnect the old client")
 	}
 }
 
 // fakeKumaConstructor stands in for kumaClient.New without a server.
 func fakeKumaConstructor(context.Context, string, string, string, ...kumaClient.Option) (*kumaClient.Client, error) {
 	return &kumaClient.Client{}, nil
+}
+
+// timeoutOnCreate is a fake whose CreateMonitor behaves like the library when the server
+// applied the create but the update event never arrived: a valid ID plus ErrUpdateEventTimeout.
+type timeoutOnCreate struct{ *fakeKuma }
+
+func (f timeoutOnCreate) CreateMonitor(ctx context.Context, mon monitor.Monitor) (int64, error) {
+	id, err := f.fakeKuma.CreateMonitor(ctx, mon)
+	if err != nil {
+		return 0, err
+	}
+	return id, fmt.Errorf("create monitor: %w", &kumaClient.UpdateEventTimeoutError{Command: "add", ID: id, Err: context.DeadlineExceeded})
+}
+
+// A create whose update event timed out still created the monitor: the next cycle must not
+// create it again.
+func TestCreateMonitorUpdateEventTimeoutAdoptsID(t *testing.T) {
+	f := newFakeKuma()
+	c := connectedClient(t, f, baseConfig(), false)
+	c.client = timeoutOnCreate{f}
+	c.synced = true
+
+	services := []core.Service{enabled("a", "Host(`a.example.com`)")}
+	for range 2 {
+		if err := c.Process(services); err != nil {
+			t.Fatalf("Process() = %v, want the timeout treated as success", err)
+		}
+	}
+
+	if got := f.monitorNames(); len(got) != 1 {
+		t.Errorf("monitors after two cycles = %v, want exactly one (ID from ErrUpdateEventTimeout must be adopted)", got)
+	}
+}
+
+// The library never reconnects a dropped connection: TMC must dial a new one and resume on it.
+func TestReconnectsAfterConnectionLost(t *testing.T) {
+	old, fresh := newFakeKuma(), newFakeKuma()
+	c := connectedClient(t, old, baseConfig(), false)
+	var dials atomic.Int32
+	c.dial = func(context.Context, string, string, string) (kumaAPI, error) {
+		dials.Add(1)
+		return fresh, nil
+	}
+
+	if err := c.Process([]core.Service{enabled("a", "Host(`a.example.com`)")}); err != nil {
+		t.Fatalf("first cycle: %v", err)
+	}
+
+	deadConnection(old)
+	services := []core.Service{enabled("a", "Host(`a.example.com`)"), enabled("b", "Host(`b.example.com`)")}
+	var lastErr error
+	for range 5 {
+		lastErr = c.Process(services)
+		time.Sleep(20 * time.Millisecond) // let a background dial finish
+	}
+
+	if dials.Load() == 0 {
+		t.Errorf("never dialed again after ErrConnectionLost; last cycle error: %v", lastErr)
+	}
+	if got := fresh.monitorNames(); len(got) == 0 {
+		t.Errorf("no monitor created on the new connection after 5 cycles, still on the dead one (client is old: %v)", c.client == old)
+	}
+}
+
+// The coordinator outlives reconnects: attach requests arriving over HTTP after a reconnect are
+// applied on the new connection, not the dead one.
+func TestServerCoordinatorFollowsReconnect(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("listener address %v is not TCP", l.Addr())
+	}
+	port := fmt.Sprint(addr.Port)
+	_ = l.Close()
+
+	cfg := baseConfig()
+	cfg.CoordinatorPort, cfg.CoordinatorToken = port, "s3cret"
+	first, second := newFakeKuma(), newFakeKuma()
+	conns := []kumaAPI{first, second}
+	var n atomic.Int32
+	c := &Client{cfg: cfg, exec: core.NewExecutor(false), tracked: map[string]int64{}}
+	c.dial = func(context.Context, string, string, string) (kumaAPI, error) {
+		return conns[n.Add(1)-1], nil
+	}
+	c.coordinator = NewCoordinator(cfg, c.statusPages, c.connectionLost)
+	connected := func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.client != nil }
+
+	_ = c.ensureConnected()
+	waitFor(t, connected)
+	url := "http://127.0.0.1:" + port + "/api/kuma/attach"
+	post := func(body string) error {
+		req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer s3cret")
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	waitFor(t, func() bool { return post("{}") == nil })
+
+	c.resetClient() // what doSync does when the connection fails
+	_ = c.ensureConnected()
+	waitFor(t, connected)
+	if c.client != second {
+		t.Fatal("setup: reconnect did not use the second connection")
+	}
+
+	if err := post(`{"monitor_id":7,"monitor_name":"m","labels":{"mesh.kuma.pages":"home:Apps"}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && second.layout("home") == nil && first.layout("home") == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if want := []string{"Apps: 7"}; !reflect.DeepEqual(second.layout("home"), want) {
+		t.Errorf("attach over HTTP after reconnect: new connection layout = %v, old connection layout = %v; want it on the new one", second.layout("home"), first.layout("home"))
+	}
+}
+
+// A connection drop seen by the coordinator (which runs outside Process) resets the client on
+// the next cycle.
+func TestCoordinatorConnectionLostReconnects(t *testing.T) {
+	f := newFakeKuma()
+	c := connectedClient(t, f, baseConfig(), false)
+	c.synced = true
+	deadConnection(f)
+	c.coordinator.RequestAttach(attachFor(7))
+	drain(c)
+
+	if err := c.Process(nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.countCalls("Disconnect") != 1 {
+		t.Error("the dead connection was not dropped")
+	}
+}
+
+// The queue holds 100 and every cycle re-sends every monitor: monitors already placed must not
+// crowd out the rest, or the same tail is dropped every cycle.
+func TestMoreThan100MonitorsAllAttached(t *testing.T) {
+	f := newFakeKuma()
+	c := connectedClient(t, f, baseConfig(), false)
+	c.synced = true
+
+	const total = 150
+	var services []core.Service
+	for i := range total {
+		name := fmt.Sprintf("s%03d", i)
+		services = append(services, enabled(name, "Host(`"+name+".example.com`)", "mesh.kuma.pages", "home:Apps"))
+	}
+	for range 3 {
+		if err := c.Process(services); err != nil {
+			t.Fatal(err)
+		}
+		drain(c) // best case: the queue is empty before the next cycle
+	}
+
+	layout := f.layout("home")
+	if len(layout) != 1 {
+		t.Fatalf("layout = %v", layout)
+	}
+	if got := len(strings.Fields(strings.TrimPrefix(layout[0], "Apps:"))); got != total {
+		t.Errorf("monitors attached after 3 cycles = %d, want %d", got, total)
+	}
 }
