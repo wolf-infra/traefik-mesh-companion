@@ -2,6 +2,8 @@ module github.com/wolf-361/traefik-mesh-companion
 
 go 1.26.1
 
+toolchain go1.26.6
+
 require (
 	github.com/breml/go-uptime-kuma-client v0.4.2
 	github.com/cloudflare/cloudflare-go v0.117.0

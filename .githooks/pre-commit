@@ -1,8 +1,6 @@
 #!/bin/sh
 set -e
 
-echo "=> Formatting code..."
-go fmt ./...
-
+# golangci-lint also reports unformatted files (gofmt formatter in .golangci.yml).
 echo "=> Running linter..."
 golangci-lint run
