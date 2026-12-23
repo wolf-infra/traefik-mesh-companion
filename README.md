@@ -102,7 +102,7 @@ services:
 
 Dry run only skips writes: TMC still reads zones, records and monitors from every provider, so the tokens, URLs and passwords must be real. A DNS provider it cannot reach stops startup; a monitoring provider is retried every sync. With Uptime Kuma, dry run skips monitor creation only: status pages, their custom domains, and tags and status-page placement of monitors that already exist are still written, and `KUMA_AUTOSETUP` still sets up a fresh Kuma.
 
-**Expected output** (`docker logs traefik-mesh-companion`; timestamps removed), with NetBird and Kuma enabled:
+**Expected output** (`docker logs traefik-mesh-companion`; timestamps removed, values from the example above), with NetBird and Kuma enabled:
 
 ```text
 level=INFO msg="Starting Traefik Mesh Companion" version=2.0.0 watcher=docker log_level=info dry_run=true sync_interval=1m0s dns_resync_interval=1h0m0s
@@ -186,6 +186,7 @@ metadata:
   name: blog
   annotations:
     mesh.dns.external: "true"    # publish to Cloudflare
+    mesh.kuma.enable: "true"     # monitor it (the manifest has KUMA_AUTO_ENABLE off)
     mesh.kuma.url: "/health"     # same overrides as Docker labels
 ```
 
@@ -193,21 +194,21 @@ The companion never touches certificates: cert-manager (or whatever you use) kee
 
 ## Advanced setup: several hosts sharing one Uptime Kuma
 
-When running the companion across multiple edge servers (e.g., `roma`, `firenze`), you will encounter an Uptime Kuma API race condition if all nodes attempt to write to the Status Page UI simultaneously. 
+With one TMC per Docker host (e.g., `roma`, `firenze`) all pointing at the same Uptime Kuma, status pages need a single writer: Kuma saves a status page as a whole, so two instances editing it at once overwrite each other's changes.
 
-To fix this, the companion features a built-in **Coordinator Server**. Designate one server as the Master (`server`), and all others as `client`. Clients will provision their monitors locally, but forward their UI layout instructions to the server to process sequentially. Every node needs the same `KUMA_COORDINATOR_TOKEN` (any long random string, e.g. `openssl rand -hex 32`): the server rejects requests without it, and TMC refuses to start in either role without one.
+Make one instance the coordinator `server`; the others are clients. Every instance still creates its own monitors, but clients send their status-page changes to the server, which applies them one at a time. Every instance needs the same `KUMA_COORDINATOR_TOKEN` (any long random string, e.g. `openssl rand -hex 32`): the server rejects requests without it, and TMC refuses to start in either role without one. A single instance needs none of this.
 
-**Node 1 (The Server / Hub):**
+**Server (one instance):**
 ```yaml
-      # Bind port 8081 for incoming client requests
+      # Listens on 8081 for clients
       KUMA_COORDINATOR_MODE: "server"
       KUMA_COORDINATOR_PORT: "8081"
       KUMA_COORDINATOR_TOKEN: "${COORDINATOR_TOKEN}"
 ```
 
-**Node 2+ (The Clients / Workers):**
+**Clients (every other instance):**
 ```yaml
-      # Clients default to "client" mode. Just point them to the hub.
+      # KUMA_COORDINATOR_MODE defaults to client
       KUMA_COORDINATOR_URL: "http://<SERVER_IP>:8081"
       KUMA_COORDINATOR_TOKEN: "${COORDINATOR_TOKEN}"
 ```
@@ -245,7 +246,7 @@ TMC serves `GET /health` on port `9999` (fixed, not configurable): `200` while t
 
 #### NetBird (internal)
 
-Manages `A` records in the NetBird DNS zones that match each host.
+Manages `A` records in the NetBird DNS zone that contains each host (the most specific one). TMC never creates zones: a host outside every zone is skipped with a warning. The zone list is read at startup and again every `DNS_RESYNC_INTERVAL`.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
@@ -257,7 +258,7 @@ NetBird records have no field that could carry an owner (only name, type, conten
 
 #### Cloudflare (external)
 
-Manages proxied records in the zones the token can see (zones are read once at startup).
+Manages proxied records in the zone that contains each host, among the zones the token can see. As with NetBird, zones are never created, and the list is read at startup and again every `DNS_RESYNC_INTERVAL`.
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
@@ -414,19 +415,35 @@ These follow the hierarchy (`mesh.routers.<router>.<key>` beats `mesh.<key>`) fo
 
 ## Upgrading to 2.0
 
-* **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
-* **NetBird is no longer the default:** `INTERNAL_PROVIDER` now defaults to `none`. Set `INTERNAL_PROVIDER=netbird` to keep managing internal records in NetBird.
-* **DNS record ownership:** TMC now only updates and deletes the DNS records it owns (Cloudflare: the `managed-by: <DNS_OWNER>` comment; NetBird: the records it created or adopted). Existing records are adopted on the first sync if they exactly match what TMC wants (same name, type and target); a record for a published host that points elsewhere is reported instead of overwritten, so change a target after upgrading, not during. If several instances share a zone or target, give each a distinct `DNS_OWNER` **before** upgrading: with the same value they would adopt, and clean up, each other's records.
-* **Cleanup is delayed:** deletions are delayed by a grace period and large deletions are held for 10 minutes; set `CLEANUP_FORCE=true` to wipe immediately. See [Cleanup safety](#cleanup-safety).
-* **Missing DNS credentials fail startup:** selecting `netbird` or `cloudflare` without its token and target now exits with an error naming the variables, instead of skipping the provider silently.
-* **Stricter configuration:** TMC now exits at startup, naming the variable and the accepted values, where 1.x warned or quietly used a default:
-  * an unknown `INTERNAL_PROVIDER`, `EXTERNAL_PROVIDER`, `MONITOR_PROVIDER`, `LOG_LEVEL` or `KUMA_COORDINATOR_MODE`;
-  * `MONITOR_PROVIDER=kuma` without `KUMA_URL`, `KUMA_USERNAME` and `KUMA_PASSWORD`, or `gatus` without `GATUS_BRIDGE_URL` (1.x skipped the monitor);
-  * a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`, `CLEANUP_FORCE`) it cannot read. Booleans now all accept `true`/`false`/`1`/`0` in any case: 1.x took only the exact string `true` for some, so `TRUE` or `1` used to mean false. `DRY_RUN` still falls back to dry run instead of failing;
-  * a `NETBIRD_TARGET_IP` that is not an IPv4 address (NetBird only gets `A` records);
-  * `INTERNAL_FILTER_LABEL` without `INTERNAL_FILTER`, or the reverse.
-* **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` now match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected routers on an `https-lan` entrypoint; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).
-* **Internal filter defaults removed:** 1.x defaulted to `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=traefik`. 2.0 sets neither, so every router is internal. To keep the 1.x selection, set both explicitly: `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=<your internal entrypoints>` (with exact matching, `traefik` now selects only an entrypoint named exactly `traefik`).
+Upgrade in dry run first (`DRY_RUN=true`), check the log, then turn it off.
+
+**Settings you may have to add**
+
+* **`INTERNAL_PROVIDER` defaults to `none`:** 1.x managed NetBird by default. Set `INTERNAL_PROVIDER=netbird` to keep it.
+* **Internal filter defaults removed:** 1.x defaulted to `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=traefik`. 2.0 sets neither, so every router is internal. To keep a filter, set both, listing your internal entrypoints by name: `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints`, `INTERNAL_FILTER=<entrypoints>`.
+* **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected an `https-lan` entrypoint, and `traefik` anything containing "traefik"; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).
+* **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client with `KUMA_COORDINATOR_URL` need the same `KUMA_COORDINATOR_TOKEN`. A single instance needs nothing.
+* **Several instances:** give each a distinct `DNS_OWNER` if they share a DNS zone or target, and a distinct `GATUS_OWNER` if they share a Gatus bridge, **before** upgrading. With the same value they would adopt, change and clean up each other's records and endpoints.
+
+**Startup now fails instead of guessing.** TMC exits, naming the variable and what it accepts, where 1.x warned, skipped or used a default:
+
+* an unknown `INTERNAL_PROVIDER`, `EXTERNAL_PROVIDER`, `MONITOR_PROVIDER`, `LOG_LEVEL` or `KUMA_COORDINATOR_MODE`;
+* a selected provider without its settings: `netbird` without `NETBIRD_API_TOKEN` and `NETBIRD_TARGET_IP`, `cloudflare` without `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_TARGET_DOMAIN`, `kuma` without `KUMA_URL`, `KUMA_USERNAME` and `KUMA_PASSWORD`, `gatus` without `GATUS_BRIDGE_URL`;
+* a coordinator server or client without `KUMA_COORDINATOR_TOKEN`;
+* a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`, `CLEANUP_FORCE`) it cannot read. Booleans all accept `true`/`false`/`1`/`0`/`t`/`f` in any case; 1.x took only `true` for some, so `1` used to mean false. `DRY_RUN` is the exception: a value it cannot read means dry run;
+* a `NETBIRD_TARGET_IP` that is not an IPv4 address;
+* `INTERNAL_FILTER_LABEL` without `INTERNAL_FILTER`, or the reverse;
+* no provider selected at all (`Nothing to do`).
+
+**Behaviour changes**
+
+* **DNS ownership:** TMC only updates and deletes DNS records it owns: on Cloudflare, records whose comment is `managed-by: <DNS_OWNER>`; on NetBird, which has no field for it, records it created or adopted since it started (kept in memory, see [NetBird](#netbird-internal)). On the first sync, existing records that exactly match what TMC wants (same name, type and target) are adopted; on Cloudflare that adds the comment. A record for a published host that points elsewhere is reported, not overwritten, so change a target after upgrading, not during.
+* **Cleanup is delayed:** with `*_CLEANUP=true`, a record is deleted only once its router has been missing for 2 syncs, and a deletion of half or more of a provider's records is held for 10 minutes; `CLEANUP_FORCE=true` skips the hold. In Kubernetes, a resource type that starts returning 404 fails the sync for 3 cycles before its records count as gone. See [Cleanup safety](#cleanup-safety).
+* **Hourly DNS repair:** every `DNS_RESYNC_INTERVAL` (default `1h`) TMC re-syncs DNS even when nothing changed, recreating owned records deleted by hand and resetting the target and type of owned records edited by hand. To keep a hand edit, take the record away from TMC first (on Cloudflare, change its comment), or set `DNS_RESYNC_INTERVAL=0`.
+* **Gatus:** endpoints TMC creates carry an `X-Managed-By: <GATUS_OWNER>` header, and TMC only replaces or deletes those. 1.x deleted every endpoint on the bridge that it did not discover, including ones added by hand, and never applied label changes; 2.0 replaces changed endpoints and deletes stale ones only with `GATUS_CLEANUP=true` (the default). A 1.x endpoint is adopted if it has the exact name and group 2.0 would use; others are left alone and must be deleted by hand.
+* **`traefik.enable`** is read like Traefik reads it (`true`, `True`, `1`, ...); 1.x accepted only `true`.
+
+**Rolling back to 1.2.1** works without cleanup: 1.x ignores Cloudflare comments and Gatus owner headers. Remember that with `INTERNAL_PROVIDER` unset, 1.x manages NetBird again (with its `traefik` substring filter), and that 1.x cleanup deletes any record pointing at its target and any Gatus endpoint it does not discover, not only those 2.0 owned.
 
 ## Releases & Versioning
 
