@@ -18,9 +18,11 @@ type MockDockerClient struct {
 	MsgChan    chan events.Message
 	ErrChan    chan error
 	streams    int
+	bounded    bool // the last ContainerList context had a deadline
 }
 
-func (m *MockDockerClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+func (m *MockDockerClient) ContainerList(ctx context.Context, _ client.ContainerListOptions) (client.ContainerListResult, error) {
+	_, m.bounded = ctx.Deadline()
 	return client.ContainerListResult{Items: m.Containers}, m.ListErr
 }
 
@@ -54,6 +56,16 @@ func TestDocker_List(t *testing.T) {
 	}
 }
 
+func TestDocker_ListIsBounded(t *testing.T) {
+	cli := &MockDockerClient{}
+	if _, err := (&Docker{cli: cli}).List(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !cli.bounded {
+		t.Error("ContainerList called without a deadline: a hung daemon would block SyncAll forever")
+	}
+}
+
 func TestDocker_ListError(t *testing.T) {
 	d := &Docker{cli: &MockDockerClient{ListErr: errors.New("docker socket disconnected")}}
 	if _, err := d.List(context.Background()); err == nil {
@@ -62,22 +74,29 @@ func TestDocker_ListError(t *testing.T) {
 }
 
 func TestDocker_WatchEventsAndReconnect(t *testing.T) {
-	cli := &MockDockerClient{MsgChan: make(chan events.Message, 1), ErrChan: make(chan error, 1)}
+	// Unbuffered channels: each send returns only once Watch has taken it.
+	cli := &MockDockerClient{MsgChan: make(chan events.Message), ErrChan: make(chan error)}
 	d := &Docker{cli: cli, retry: time.Millisecond}
 	trigger := make(chan struct{}, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { d.Watch(ctx, trigger); close(done) }()
 
-	cli.MsgChan <- events.Message{Action: "start"}
-	select {
-	case <-trigger:
-	case <-time.After(time.Second):
-		t.Fatal("event did not trigger a sync")
+	wait := func(msg string) {
+		t.Helper()
+		select {
+		case <-trigger:
+		case <-time.After(time.Second):
+			t.Fatal(msg)
+		}
 	}
-
+	// Changes made before the stream listened (startup, or a stream outage) are only seen by a sync.
+	wait("connecting did not trigger a sync")
+	cli.MsgChan <- events.Message{Action: "start"}
+	wait("event did not trigger a sync")
 	cli.ErrChan <- errors.New("stream broke")
-	time.Sleep(50 * time.Millisecond)
+	wait("reconnecting did not trigger a sync")
+
 	cancel()
 	<-done
 	if cli.streams < 2 {
