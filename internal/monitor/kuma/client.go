@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 
+	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	meshmonitor "github.com/wolf-361/traefik-mesh-companion/internal/monitor"
@@ -192,12 +193,15 @@ func (c *Client) Process(services []core.Service) error {
 			if !exists {
 				err := c.exec.Run("create Uptime Kuma monitor", func() error {
 					id, err := c.client.CreateMonitor(ctx, httpMonitor)
-					if err != nil {
-						return err
+					if id != 0 { // also returned with ErrUpdateEventTimeout: the monitor exists
+						monitorID = id
+						c.tracked[dedupeKey] = id
 					}
-					monitorID = id
-					c.tracked[dedupeKey] = id
-					return nil
+					if errors.Is(err, kumaClient.ErrUpdateEventTimeout) && !errors.Is(err, kumaClient.ErrConnectionLost) {
+						slog.Info("Monitor created, Kuma's confirmation did not arrive in time", "name", httpMonitor.Name, "id", id)
+						return nil
+					}
+					return err
 				}, "name", httpMonitor.Name)
 				if err != nil {
 					errs = append(errs, err)

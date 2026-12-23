@@ -12,7 +12,6 @@ import (
 	"time"
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
-	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 )
 
@@ -115,36 +114,6 @@ func TestReproServerCoordinatorFollowsReconnect(t *testing.T) {
 	}
 	if want := []string{"Apps: 7"}; !reflect.DeepEqual(second.layout("home"), want) {
 		t.Errorf("attach over HTTP after reconnect: new connection layout = %v, old connection layout = %v; want it on the new one", second.layout("home"), first.layout("home"))
-	}
-}
-
-// timeoutOnCreate is a fake whose CreateMonitor behaves like the library when the server
-// applied the create but the update event never arrived: a valid ID plus ErrUpdateEventTimeout.
-type timeoutOnCreate struct{ *fakeKuma }
-
-func (f timeoutOnCreate) CreateMonitor(ctx context.Context, mon monitor.Monitor) (int64, error) {
-	id, err := f.fakeKuma.CreateMonitor(ctx, mon)
-	if err != nil {
-		return 0, err
-	}
-	return id, fmt.Errorf("create monitor: %w", &kumaClient.UpdateEventTimeoutError{Command: "add", ID: id, Err: context.DeadlineExceeded})
-}
-
-// Claim 3: TMC drops the ID returned with ErrUpdateEventTimeout, so the next cycle creates the
-// monitor again.
-func TestReproCreateMonitorUpdateEventTimeoutNoDuplicate(t *testing.T) {
-	f := newFakeKuma()
-	c := connectedClient(t, f, baseConfig(), false)
-	api := timeoutOnCreate{f}
-	c.client = api
-	c.synced = true
-
-	services := []core.Service{enabled("a", "Host(`a.example.com`)")}
-	_ = c.Process(services)
-	_ = c.Process(services)
-
-	if got := f.monitorNames(); len(got) != 1 {
-		t.Errorf("monitors after two cycles = %v, want exactly one (ID from ErrUpdateEventTimeout must be adopted)", got)
 	}
 }
 

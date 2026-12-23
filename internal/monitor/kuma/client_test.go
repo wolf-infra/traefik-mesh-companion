@@ -13,6 +13,7 @@ import (
 	"time"
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
+	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
 )
@@ -465,4 +466,36 @@ func TestResetClient(t *testing.T) {
 // fakeKumaConstructor stands in for kumaClient.New without a server.
 func fakeKumaConstructor(context.Context, string, string, string, ...kumaClient.Option) (*kumaClient.Client, error) {
 	return &kumaClient.Client{}, nil
+}
+
+// timeoutOnCreate is a fake whose CreateMonitor behaves like the library when the server
+// applied the create but the update event never arrived: a valid ID plus ErrUpdateEventTimeout.
+type timeoutOnCreate struct{ *fakeKuma }
+
+func (f timeoutOnCreate) CreateMonitor(ctx context.Context, mon monitor.Monitor) (int64, error) {
+	id, err := f.fakeKuma.CreateMonitor(ctx, mon)
+	if err != nil {
+		return 0, err
+	}
+	return id, fmt.Errorf("create monitor: %w", &kumaClient.UpdateEventTimeoutError{Command: "add", ID: id, Err: context.DeadlineExceeded})
+}
+
+// A create whose update event timed out still created the monitor: the next cycle must not
+// create it again.
+func TestCreateMonitorUpdateEventTimeoutAdoptsID(t *testing.T) {
+	f := newFakeKuma()
+	c := connectedClient(t, f, baseConfig(), false)
+	c.client = timeoutOnCreate{f}
+	c.synced = true
+
+	services := []core.Service{enabled("a", "Host(`a.example.com`)")}
+	for range 2 {
+		if err := c.Process(services); err != nil {
+			t.Fatalf("Process() = %v, want the timeout treated as success", err)
+		}
+	}
+
+	if got := f.monitorNames(); len(got) != 1 {
+		t.Errorf("monitors after two cycles = %v, want exactly one (ID from ErrUpdateEventTimeout must be adopted)", got)
+	}
 }
