@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
+
+	kumaClient "github.com/breml/go-uptime-kuma-client"
 )
 
 type AttachPayload struct {
@@ -22,16 +25,18 @@ type AttachPayload struct {
 // server URL runs standalone and keeps its own queue.
 type Coordinator struct {
 	cfg           *Config
-	statusManager *StatusPageManager
+	statusManager func() *StatusPageManager // the current connection's, nil while disconnected
+	lost          func()                    // reports a dropped connection
 	attachQueue   chan AttachPayload
 	settle        time.Duration // pause between updates so Kuma's database settles
 	http          *http.Client
 }
 
-func NewCoordinator(cfg *Config, sm *StatusPageManager) *Coordinator {
+func NewCoordinator(cfg *Config, sm func() *StatusPageManager, lost func()) *Coordinator {
 	c := &Coordinator{
 		cfg:           cfg,
 		statusManager: sm,
+		lost:          lost,
 		attachQueue:   make(chan AttachPayload, 100),
 		settle:        500 * time.Millisecond,
 		http:          &http.Client{Timeout: 5 * time.Second},
@@ -57,12 +62,25 @@ func (c *Coordinator) local() bool {
 // processQueue ensures only ONE status page update happens at a time
 func (c *Coordinator) processQueue() {
 	for payload := range c.attachQueue {
-		slog.Debug("Coordinator processing queued attach request", "monitor", payload.MonitorName)
-		if err := c.statusManager.ProcessStatusPages(context.Background(), payload.MonitorID, payload.MonitorName, payload.Hosts, payload.Labels); err != nil {
-			slog.Error("Failed to update status pages", "monitor", payload.MonitorName, "error", err)
-		}
-		time.Sleep(c.settle)
+		c.process(payload)
 	}
+}
+
+// process applies one attach request to the current connection, then lets Kuma settle.
+func (c *Coordinator) process(payload AttachPayload) {
+	slog.Debug("Coordinator processing queued attach request", "monitor", payload.MonitorName)
+	sm := c.statusManager()
+	if sm == nil {
+		slog.Debug("Not connected to Uptime Kuma, dropping attach request until next cycle", "monitor", payload.MonitorName)
+		return
+	}
+	if err := sm.ProcessStatusPages(context.Background(), payload.MonitorID, payload.MonitorName, payload.Hosts, payload.Labels); err != nil {
+		slog.Error("Failed to update status pages", "monitor", payload.MonitorName, "error", err)
+		if errors.Is(err, kumaClient.ErrConnectionLost) {
+			c.lost()
+		}
+	}
+	time.Sleep(c.settle)
 }
 
 // enqueue adds a request without blocking. Every sync cycle re-sends its requests, so one

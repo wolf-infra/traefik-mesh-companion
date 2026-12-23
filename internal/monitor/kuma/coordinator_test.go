@@ -19,7 +19,7 @@ func TestNewCoordinatorDefaults(t *testing.T) {
 	cfg := baseConfig()
 	cfg.CoordinatorMode = "client"
 	cfg.CoordinatorURL = "http://server:8081"
-	c := NewCoordinator(cfg, nil)
+	c := NewCoordinator(cfg, nil, nil)
 	if cap(c.attachQueue) != 100 || c.settle != 500*time.Millisecond || c.http == nil {
 		t.Errorf("coordinator defaults: queue=%d settle=%v http=%v", cap(c.attachQueue), c.settle, c.http)
 	}
@@ -42,7 +42,8 @@ func TestCoordinatorProcessesLocally(t *testing.T) {
 			f := newFakeKuma()
 			cfg := baseConfig()
 			cfg.CoordinatorMode, cfg.CoordinatorURL = tc.mode, tc.url
-			c := NewCoordinator(cfg, NewStatusPageManager(f, cfg))
+			sm := NewStatusPageManager(f, cfg)
+			c := NewCoordinator(cfg, func() *StatusPageManager { return sm }, nil)
 			if !c.local() {
 				t.Fatal("local() = false")
 			}

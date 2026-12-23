@@ -31,6 +31,7 @@ type kumaAPI interface {
 	SaveStatusPage(ctx context.Context, sp *statuspage.StatusPage) ([]statuspage.PublicGroup, error)
 	// GetStatusPageGroups returns a page's groups. GetStatusPage never includes them.
 	GetStatusPageGroups(ctx context.Context, slug string) ([]statuspage.PublicGroup, error)
+	Disconnect() error
 }
 
 var _ kumaAPI = kumaConn{}

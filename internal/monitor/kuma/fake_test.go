@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/breml/go-uptime-kuma-client/statuspage"
 	"github.com/breml/go-uptime-kuma-client/tag"
@@ -223,6 +225,12 @@ func (f *fakeKuma) SaveStatusPage(_ context.Context, sp *statuspage.StatusPage) 
 	return clonePage(saved).PublicGroupList, nil
 }
 
+func (f *fakeKuma) Disconnect() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.record("Disconnect")
+}
+
 func clonePage(p *statuspage.StatusPage) *statuspage.StatusPage {
 	c := *p
 	c.DomainNameList = slices.Clone(p.DomainNameList)
@@ -328,17 +336,17 @@ func baseConfig() *Config {
 // test drains synchronously via drain().
 func connectedClient(t *testing.T, f *fakeKuma, cfg *Config, dryRun bool) *Client {
 	t.Helper()
-	sm := NewStatusPageManager(f, cfg)
-	return &Client{
+	c := &Client{
 		cfg:           cfg,
 		exec:          core.NewExecutor(dryRun),
 		dial:          func(context.Context, string, string, string) (kumaAPI, error) { return f, nil },
 		client:        f,
-		statusManager: sm,
+		statusManager: NewStatusPageManager(f, cfg),
 		tagManager:    NewTagManager(f, cfg),
-		coordinator:   &Coordinator{cfg: cfg, statusManager: sm, attachQueue: make(chan AttachPayload, 100)},
 		tracked:       map[string]int64{},
 	}
+	c.coordinator = &Coordinator{cfg: cfg, statusManager: c.statusPages, lost: c.connectionLost, attachQueue: make(chan AttachPayload, 100)}
+	return c
 }
 
 // drain processes every queued attach request synchronously.
@@ -346,7 +354,7 @@ func drain(c *Client) {
 	for {
 		select {
 		case p := <-c.coordinator.attachQueue:
-			c.statusManager.ProcessStatusPages(context.Background(), p.MonitorID, p.MonitorName, p.Hosts, p.Labels)
+			c.coordinator.process(p)
 		default:
 			return
 		}
@@ -362,6 +370,17 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not met within 5s")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// deadConnection makes every call on f fail the way the library does once its connection
+// dropped for good: ErrConnectionLost, with no reconnect of its own.
+func deadConnection(f *fakeKuma) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range []string{"GetMonitors", "CreateMonitor", "GetTags", "CreateTag", "AddMonitorTag",
+		"GetStatusPages", "GetStatusPage", "AddStatusPage", "SaveStatusPage", "GetStatusPageGroups"} {
+		f.fail[m] = fmt.Errorf("%s: %w", strings.ToLower(m), kumaClient.ErrConnectionLost)
 	}
 }
 

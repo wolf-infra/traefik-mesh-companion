@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestNew(t *testing.T) {
 		t.Setenv("KUMA_PASSWORD", "p")
 		exec := core.NewExecutor(true)
 		c := New(exec)
-		if c == nil || c.exec != exec || c.tracked == nil || c.dial == nil {
+		if c == nil || c.exec != exec || c.tracked == nil || c.dial == nil || c.coordinator == nil {
 			t.Fatalf("client not wired: %+v", c)
 		}
 		waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return !c.connecting })
@@ -187,7 +188,7 @@ func TestEnsureConnected(t *testing.T) {
 		}
 		close(release)
 		waitFor(t, func() bool { return c.ensureConnected() == nil })
-		if c.statusManager == nil || c.tagManager == nil || c.coordinator == nil || c.synced {
+		if c.statusManager == nil || c.tagManager == nil || c.synced {
 			t.Errorf("managers not built after connecting: %+v", c)
 		}
 	})
@@ -473,9 +474,16 @@ func TestResetClient(t *testing.T) {
 	f := newFakeKuma()
 	c := connectedClient(t, f, baseConfig(), false)
 	c.synced = true
+	coordinator := c.coordinator
 	c.resetClient()
-	if c.client != nil || c.statusManager != nil || c.tagManager != nil || c.coordinator != nil || c.synced {
+	if c.client != nil || c.statusManager != nil || c.tagManager != nil || c.synced {
 		t.Errorf("resetClient left state behind: %+v", c)
+	}
+	if c.coordinator != coordinator {
+		t.Error("resetClient must keep the coordinator: it outlives connections")
+	}
+	if f.countCalls("Disconnect") != 1 {
+		t.Error("resetClient must disconnect the old client")
 	}
 }
 
@@ -513,5 +521,109 @@ func TestCreateMonitorUpdateEventTimeoutAdoptsID(t *testing.T) {
 
 	if got := f.monitorNames(); len(got) != 1 {
 		t.Errorf("monitors after two cycles = %v, want exactly one (ID from ErrUpdateEventTimeout must be adopted)", got)
+	}
+}
+
+// The library never reconnects a dropped connection: TMC must dial a new one and resume on it.
+func TestReconnectsAfterConnectionLost(t *testing.T) {
+	old, fresh := newFakeKuma(), newFakeKuma()
+	c := connectedClient(t, old, baseConfig(), false)
+	var dials atomic.Int32
+	c.dial = func(context.Context, string, string, string) (kumaAPI, error) {
+		dials.Add(1)
+		return fresh, nil
+	}
+
+	if err := c.Process([]core.Service{enabled("a", "Host(`a.example.com`)")}); err != nil {
+		t.Fatalf("first cycle: %v", err)
+	}
+
+	deadConnection(old)
+	services := []core.Service{enabled("a", "Host(`a.example.com`)"), enabled("b", "Host(`b.example.com`)")}
+	var lastErr error
+	for range 5 {
+		lastErr = c.Process(services)
+		time.Sleep(20 * time.Millisecond) // let a background dial finish
+	}
+
+	if dials.Load() == 0 {
+		t.Errorf("never dialed again after ErrConnectionLost; last cycle error: %v", lastErr)
+	}
+	if got := fresh.monitorNames(); len(got) == 0 {
+		t.Errorf("no monitor created on the new connection after 5 cycles, still on the dead one (client is old: %v)", c.client == old)
+	}
+}
+
+// The coordinator outlives reconnects: attach requests arriving over HTTP after a reconnect are
+// applied on the new connection, not the dead one.
+func TestServerCoordinatorFollowsReconnect(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+
+	cfg := baseConfig()
+	cfg.CoordinatorPort, cfg.CoordinatorToken = port, "s3cret"
+	first, second := newFakeKuma(), newFakeKuma()
+	conns := []kumaAPI{first, second}
+	var n atomic.Int32
+	c := &Client{cfg: cfg, exec: core.NewExecutor(false), tracked: map[string]int64{}}
+	c.dial = func(context.Context, string, string, string) (kumaAPI, error) {
+		return conns[n.Add(1)-1], nil
+	}
+	c.coordinator = NewCoordinator(cfg, c.statusPages, c.connectionLost)
+	connected := func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.client != nil }
+
+	_ = c.ensureConnected()
+	waitFor(t, connected)
+	url := "http://127.0.0.1:" + port + "/api/kuma/attach"
+	post := func(body string) error {
+		req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer s3cret")
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	waitFor(t, func() bool { return post("{}") == nil })
+
+	c.resetClient() // what doSync does when the connection fails
+	_ = c.ensureConnected()
+	waitFor(t, connected)
+	if c.client != second {
+		t.Fatal("setup: reconnect did not use the second connection")
+	}
+
+	if err := post(`{"monitor_id":7,"monitor_name":"m","labels":{"mesh.kuma.pages":"home:Apps"}}`); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && second.layout("home") == nil && first.layout("home") == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if want := []string{"Apps: 7"}; !reflect.DeepEqual(second.layout("home"), want) {
+		t.Errorf("attach over HTTP after reconnect: new connection layout = %v, old connection layout = %v; want it on the new one", second.layout("home"), first.layout("home"))
+	}
+}
+
+// A connection drop seen by the coordinator (which runs outside Process) resets the client on
+// the next cycle.
+func TestCoordinatorConnectionLostReconnects(t *testing.T) {
+	f := newFakeKuma()
+	c := connectedClient(t, f, baseConfig(), false)
+	c.synced = true
+	deadConnection(f)
+	c.coordinator.RequestAttach(attachFor(7))
+	drain(c)
+
+	if err := c.Process(nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.countCalls("Disconnect") != 1 {
+		t.Error("the dead connection was not dropped")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
@@ -22,7 +23,7 @@ type Client struct {
 	client        kumaAPI
 	statusManager *StatusPageManager
 	tagManager    *TagManager
-	coordinator   *Coordinator
+	coordinator   *Coordinator // one for the process lifetime: it outlives reconnects
 
 	// tracked maps URL+name to a monitor ID, so a router resolving to an existing monitor
 	// (from Kuma or created earlier) reuses it instead of creating a duplicate.
@@ -31,6 +32,7 @@ type Client struct {
 	mu         sync.Mutex
 	connecting bool
 	synced     bool
+	lost       atomic.Bool // the coordinator saw the connection drop: the next cycle reconnects
 }
 
 func New(exec *core.Executor) *Client {
@@ -49,6 +51,7 @@ func New(exec *core.Executor) *Client {
 	if cfg.Autosetup {
 		c.dial = dialKumaAutosetup
 	}
+	c.coordinator = NewCoordinator(cfg, c.statusPages, c.connectionLost)
 
 	_ = c.ensureConnected()
 	return c
@@ -85,7 +88,6 @@ func (c *Client) ensureConnected() error {
 
 		c.client = client
 		c.statusManager = NewStatusPageManager(client, c.cfg)
-		c.coordinator = NewCoordinator(c.cfg, c.statusManager)
 		c.tagManager = NewTagManager(client, c.cfg)
 		c.synced = false
 		slog.Info("Successfully connected to Uptime Kuma")
@@ -94,15 +96,30 @@ func (c *Client) ensureConnected() error {
 	return fmt.Errorf("connection started in background")
 }
 
+// resetClient drops the connection, so the next ensureConnected dials again and re-syncs.
 func (c *Client) resetClient() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	old := c.client
 	c.client = nil
 	c.statusManager = nil
-	c.coordinator = nil
 	c.tagManager = nil
 	c.synced = false
+	c.mu.Unlock()
+
+	if old != nil {
+		_ = old.Disconnect() // dead or unwanted either way: nothing to do if it fails
+	}
 }
+
+// statusPages returns the current connection's StatusPageManager, nil while disconnected.
+func (c *Client) statusPages() *StatusPageManager {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.statusManager
+}
+
+// connectionLost marks the connection dead from another goroutine; the next Process resets it.
+func (c *Client) connectionLost() { c.lost.Store(true) }
 
 func (c *Client) Name() string { return "Uptime Kuma" }
 
@@ -152,6 +169,9 @@ func (c *Client) doSync() error {
 }
 
 func (c *Client) Process(services []core.Service) error {
+	if c.lost.Swap(false) {
+		c.resetClient()
+	}
 	if err := c.ensureConnected(); err != nil {
 		return nil // still connecting: the next cycle picks it up
 	}
@@ -222,5 +242,11 @@ func (c *Client) Process(services []core.Service) error {
 			}
 		}
 	}
-	return errors.Join(errs...)
+
+	err := errors.Join(errs...)
+	if errors.Is(err, kumaClient.ErrConnectionLost) {
+		// The library does not reconnect a dropped connection: dial a new one next cycle.
+		c.resetClient()
+	}
+	return err
 }
