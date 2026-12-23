@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
+  pull_request: # the containers only, when the Kuma or Gatus code or its client changes
+    paths:
+      - "internal/monitor/**"
+      - "go.mod"
+      - ".github/workflows/contract.yml"
 
 permissions:
   contents: read
@@ -14,6 +19,7 @@ permissions:
 jobs:
   spec:
     name: Provider specs
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -45,11 +51,13 @@ jobs:
       - run: go test -tags contract -count=1 -v -run 'ContractKuma|ContractGatus' ./internal/monitor/...
         env:
           CONTRACT_KUMA_URL: http://127.0.0.1:3001
+          CONTRACT_KUMA_FRESH: "true" # a new container: the autosetup test must see the setup run
           CONTRACT_GATUS_BRIDGE_URL: http://127.0.0.1:8090
           CONTRACT_GATUS_API_KEY: tmc-ci
 
   live:
     name: Live provider accounts
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment: contract
     steps:

@@ -40,17 +40,46 @@ func contractConfig(t *testing.T) *Config {
 	return cfg
 }
 
-// setupKuma creates the admin user on a fresh instance (a no-op once it exists).
+// setupKuma creates the admin user on a fresh instance the way KUMA_AUTOSETUP does (a plain
+// login once it exists). A fresh 2.x container first asks for its database, which the setup
+// answers too.
 func setupKuma(t *testing.T, cfg *Config) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	old := connectTimeout
+	connectTimeout = 90 * time.Second
+	defer func() { connectTimeout = old }()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	c, err := kumaClient.New(ctx, cfg.URL, cfg.Username, cfg.Password,
-		kumaClient.WithAutosetup(), kumaClient.WithConnectTimeout(90*time.Second))
+	api, err := dialKumaAutosetup(ctx, cfg.URL, cfg.Username, cfg.Password)
 	if err != nil {
 		t.Fatalf("setting up Kuma: %v", err)
 	}
-	_ = c.Disconnect()
+	_ = api.(kumaConn).Disconnect()
+}
+
+// TestContractKumaAutosetup runs first, so in CI it meets a Kuma that was never set up
+// (CONTRACT_KUMA_FRESH=true): the plain login must fail, the setup must run, and the next
+// connection must be a single plain login.
+func TestContractKumaAutosetup(t *testing.T) {
+	cfg := contractConfig(t)
+	var dials []int
+	old := newKumaClient
+	t.Cleanup(func() { newKumaClient = old })
+	newKumaClient = func(ctx context.Context, url, u, p string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
+		dials = append(dials, len(opts))
+		return old(ctx, url, u, p, opts...)
+	}
+
+	setupKuma(t, cfg)
+	if os.Getenv("CONTRACT_KUMA_FRESH") == "true" && !slices.Equal(dials, []int{1, 2}) {
+		t.Errorf("fresh Kuma: dials (options each) = %v, want a plain login then a setup [1 2]", dials)
+	}
+
+	dials = nil
+	setupKuma(t, cfg)
+	if !slices.Equal(dials, []int{1}) {
+		t.Errorf("set-up Kuma: dials = %v, want one plain login [1]", dials)
+	}
 }
 
 // connect builds a Client the way production does and waits for the background connection.
