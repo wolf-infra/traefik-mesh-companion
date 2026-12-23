@@ -65,11 +65,18 @@ func filterValue(svc core.Service, r core.Router, label string) string {
 	}
 }
 
-// matchFilter reports whether value contains any of the comma-separated filters.
+// matchFilter reports whether one of the comma-separated items of value equals one of the
+// comma-separated filters. Items are trimmed and compared case-sensitively, like Traefik names:
+// the filter https does not select the entrypoint https-lan.
 func matchFilter(value, filters string) bool {
-	for _, f := range strings.Split(filters, ",") {
-		if f = strings.TrimSpace(f); f != "" && strings.Contains(value, f) {
-			return true
+	for _, v := range strings.Split(value, ",") {
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		for _, f := range strings.Split(filters, ",") {
+			if strings.TrimSpace(f) == v {
+				return true
+			}
 		}
 	}
 	return false
