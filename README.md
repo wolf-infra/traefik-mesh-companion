@@ -144,7 +144,7 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SYNC_INTERVAL` | `1m` | Interval for the full background synchronization loop. |
-| `DRY_RUN` | `false` | If true, logs API actions instead of executing them. |
+| `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `netbird` | Provider for the internal network. Set to `none` to disable. |
