@@ -5,7 +5,7 @@
 ![Version](https://img.shields.io/github/v/release/wolf-infra/traefik-mesh-companion?color=orange)
 ![License](https://img.shields.io/badge/license-GNU%20GPLv3-green)
 
-Traefik Mesh Companion (TMC) turns the routes you already declared for Traefik into DNS records and uptime monitors — no second set of labels. Add a container with a `Host(...)` rule (or a Kubernetes `Ingress`/`IngressRoute`) and TMC publishes the host on your NetBird network, on Cloudflare, or both, and can create an Uptime Kuma or Gatus check for it. When the service goes away, TMC removes the DNS records it created.
+Traefik Mesh Companion (TMC) turns the routes you already declared for Traefik into DNS records and uptime monitors — no second set of labels. Add a container with a `Host(...)` rule (or a Kubernetes `Ingress`/`IngressRoute`) and TMC publishes the host on your NetBird network, on Cloudflare, or both, and can create an Uptime Kuma or Gatus check for it. With cleanup turned on, it also removes the DNS records it created once the service is gone.
 
 Not related to Traefik Labs' Traefik Mesh.
 
@@ -42,7 +42,7 @@ Several instances (one per Docker host) can share one Uptime Kuma through the [c
 * **Safe cleanup:** only records TMC owns are deleted, never on the first sync they go missing, and mass deletions are held. Cleanup is off by default.
 * **Monitors:** Uptime Kuma HTTP monitors with status pages, groups, tags (fixed or auto-colored) and custom status-page domains; or Gatus endpoints through [gatus-api-bridge](https://github.com/wolf-infra/gatus-api-bridge). Routers resolving to the same URL and name share one Kuma monitor.
 * **Per-router overrides** under `mesh.*` labels (health path, interval, status codes, ...), outside Traefik's `traefik.*` namespace so Traefik never rejects them.
-* **Small and locked down:** a static Go binary in a `scratch` image, running as uid 1000, with a [health check](#health-check). `DRY_RUN=true` logs every write instead of making it.
+* **Small and locked down:** a static Go binary in a `scratch` image, running as uid 1000, with a [health check](#health-check). `DRY_RUN=true` logs the records and monitors it would create instead of creating them.
 
 ## Quick Start (Docker Compose)
 
@@ -344,7 +344,7 @@ Keep TMC's labels out of the `traefik.*` namespace, which Traefik validates. Eac
 1. **Router:** `mesh.routers.<router>.<key>` (the older `traefik.http.routers.<router>.mesh.<key>` is still read)
 2. **Service:** `mesh.<key>`, for every router of the container
 
-Here `<key>` is `kuma.<property>`, `gatus.<property>`, or a DNS key such as `dns.external`. Uptime Kuma also accepts its properties without the `kuma.` prefix (`mesh.url`, `mesh.routers.api.interval`) when no prefixed label exists; Gatus does not.
+Here `<key>` is `kuma.<property>`, `gatus.<property>`, or a DNS key such as `dns.external`. Uptime Kuma also accepts its properties without the `kuma.` prefix (`mesh.url`, `mesh.routers.api.interval`); at each level the `kuma.` form wins. Gatus only reads `gatus.<property>`.
 
 ```yaml
       # Traefik router
