@@ -45,6 +45,9 @@ func New(exec *core.Executor) *Client {
 		dial:    dialKuma,
 		tracked: make(map[string]int64),
 	}
+	if cfg.Autosetup {
+		c.dial = dialKumaAutosetup
+	}
 
 	_ = c.ensureConnected()
 	return c

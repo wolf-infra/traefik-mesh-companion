@@ -1,6 +1,7 @@
 package kuma
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"strconv"
@@ -13,6 +14,7 @@ type Config struct {
 	Username   string
 	Password   string
 	AutoEnable bool
+	Autosetup  bool // create the first user on a fresh Kuma from Username and Password
 
 	// Coordinator
 	CoordinatorMode string // "server" or "client" (the default)
@@ -54,6 +56,7 @@ func LoadConfig() *Config {
 		Username:   username,
 		Password:   password,
 		AutoEnable: os.Getenv("KUMA_AUTO_ENABLE") == "true",
+		Autosetup:  os.Getenv("KUMA_AUTOSETUP") == "true",
 
 		CoordinatorMode: strings.ToLower(getEnvString("KUMA_COORDINATOR_MODE", "client")),
 		CoordinatorURL:  getEnvString("KUMA_COORDINATOR_URL", ""),
@@ -71,6 +74,15 @@ func LoadConfig() *Config {
 		DefaultAcceptedStatusCodes: getEnvStringSlice("KUMA_DEFAULT_ACCEPTED_STATUS_CODES",
 			[]string{"200-299"}),
 	}
+}
+
+// CheckAutosetup fails when KUMA_AUTOSETUP is on without the username and password the setup
+// creates the first user from. LoadConfig alone would just skip Kuma.
+func CheckAutosetup() error {
+	if os.Getenv("KUMA_AUTOSETUP") == "true" && (os.Getenv("KUMA_USERNAME") == "" || os.Getenv("KUMA_PASSWORD") == "") {
+		return errors.New("KUMA_AUTOSETUP needs KUMA_USERNAME and KUMA_PASSWORD")
+	}
+	return nil
 }
 
 func getEnvString(key string, fallback string) string {

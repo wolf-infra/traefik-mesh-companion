@@ -165,6 +165,7 @@ These environment variables define the Global Defaults enforced across the mesh 
 | `KUMA_URL` | - | The base URL of your Uptime Kuma instance. |
 | `KUMA_USERNAME` | - | Admin username for Socket.io authentication. |
 | `KUMA_PASSWORD` | - | Admin password for Socket.io authentication. |
+| `KUMA_AUTOSETUP` | `false` | If `true`, a fresh Uptime Kuma that is still on its "create admin" page gets its first user from `KUMA_USERNAME`/`KUMA_PASSWORD`, so a rebuilt cluster needs no clicks. Kuma only accepts this on a server that has never been set up (on 3.x, within ten minutes of its first start, and only for a password not found in a breach unless `UPTIME_KUMA_DISABLE_LEAK_PWD_CHECK=1`). On 3.x you can instead set `UK_INITIAL_ADMIN_USERNAME`/`UK_INITIAL_ADMIN_PASSWORD` on Kuma itself. |
 | `KUMA_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
 | `KUMA_COORDINATOR_MODE`| `client` | Determines if this instance processes the queue (`server`) or delegates (`client`). |
 | `KUMA_COORDINATOR_URL` | - | The URL of the Master Coordinator (e.g., `http://roma:8081`). |
