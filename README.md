@@ -231,6 +231,10 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 * `dns.internal`: `true/false` to force-enable/disable internal Mesh DNS sync, regardless of the filter.
 * `dns.external`: `true/false` to force-enable/disable public Cloudflare sync, regardless of the filter.
 
+## Upgrading to 2.0
+
+* **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
+
 ## 📦 Releases & Versioning
 
 This project follows [Semantic Versioning](https://semver.org/). Images are automatically built and pushed to **GitHub Container Registry (GHCR)** via GitHub Actions.
