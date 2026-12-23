@@ -119,19 +119,40 @@ func dialKuma(ctx context.Context, baseURL, username, password string) (kumaAPI,
 
 // dialKumaAutosetup is dialKuma for KUMA_AUTOSETUP: a Kuma that is not set up yet gets its
 // first user from username and password. The library does not say whether it ran a setup, so
-// a plain login goes first and a setup is only attempted, and logged, when that one fails
-// because the server needs one (or is still asking for its database, on a fresh 2.x).
+// TMC tells first: a fresh 2.x still asking for its database says so on /api/entry-page (and
+// a plain login would only time out), otherwise a plain login goes first and the setup runs
+// only when that fails because the server needs one.
 func dialKumaAutosetup(ctx context.Context, baseURL, username, password string) (kumaAPI, error) {
-	api, err := dial(ctx, baseURL, username, password)
-	if err == nil || !needsSetup(err) {
-		return api, err
+	if !askingForDatabase(ctx, baseURL) {
+		api, err := dial(ctx, baseURL, username, password)
+		if err == nil || !needsSetup(err) {
+			return api, err
+		}
 	}
-	api, err = dial(ctx, baseURL, username, password, kumaClient.WithAutosetup())
+	api, err := dial(ctx, baseURL, username, password, kumaClient.WithAutosetup())
 	if err != nil {
 		return nil, fmt.Errorf("first-run setup: %w", err)
 	}
 	slog.Info("Uptime Kuma was not set up: created its first user", "username", username)
 	return api, nil
+}
+
+// askingForDatabase reports whether Kuma is on its database setup page, which a fresh 2.x
+// shows before the "create admin" one. Any error means no: the login then finds out.
+func askingForDatabase(ctx context.Context, baseURL string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/entry-page", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var page struct {
+		Type string `json:"type"`
+	}
+	return json.NewDecoder(resp.Body).Decode(&page) == nil && page.Type == "setup-database"
 }
 
 // needsSetup reports whether a login failed because the server is not set up. A wrong

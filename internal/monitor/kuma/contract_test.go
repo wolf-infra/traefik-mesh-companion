@@ -58,8 +58,9 @@ func setupKuma(t *testing.T, cfg *Config) {
 }
 
 // TestContractKumaAutosetup runs first, so in CI it meets a Kuma that was never set up
-// (CONTRACT_KUMA_FRESH=true): the plain login must fail, the setup must run, and the next
-// connection must be a single plain login.
+// (CONTRACT_KUMA_FRESH=true): the setup must run (straight away on a 2.x still asking for its
+// database, after a failed plain login otherwise), and the next connection must be a single
+// plain login.
 func TestContractKumaAutosetup(t *testing.T) {
 	cfg := contractConfig(t)
 	var dials []int
@@ -71,8 +72,8 @@ func TestContractKumaAutosetup(t *testing.T) {
 	}
 
 	setupKuma(t, cfg)
-	if os.Getenv("CONTRACT_KUMA_FRESH") == "true" && !slices.Equal(dials, []int{1, 2}) {
-		t.Errorf("fresh Kuma: dials (options each) = %v, want a plain login then a setup [1 2]", dials)
+	if os.Getenv("CONTRACT_KUMA_FRESH") == "true" && (len(dials) == 0 || dials[len(dials)-1] != 2) {
+		t.Errorf("fresh Kuma: dials (options each) = %v, want the last one to be a setup (2)", dials)
 	}
 
 	dials = nil

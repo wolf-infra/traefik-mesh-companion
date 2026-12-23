@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -128,6 +130,25 @@ func TestDialKumaAutosetup(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a fresh 2.x asking for its database goes straight to the setup", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/entry-page" {
+				_, _ = w.Write([]byte(`{"type":"setup-database"}`))
+			}
+		}))
+		t.Cleanup(srv.Close)
+		old := newKumaClient
+		t.Cleanup(func() { newKumaClient = old })
+		var calls []int
+		newKumaClient = func(ctx context.Context, url, u, p string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
+			calls = append(calls, len(opts))
+			return fakeKumaConstructor(ctx, url, u, p, opts...)
+		}
+		if _, err := dialKumaAutosetup(context.Background(), srv.URL, "u", "p"); err != nil || !reflect.DeepEqual(calls, []int{2}) {
+			t.Errorf("err = %v, constructor calls = %v, want a single setup [2]", err, calls)
+		}
+	})
 
 	t.Run("New uses it only when KUMA_AUTOSETUP is on", func(t *testing.T) {
 		old := newKumaClient
