@@ -1,6 +1,7 @@
 package kuma
 
 import (
+	"errors"
 	"log/slog"
 	"os"
 	"strconv"
@@ -13,11 +14,13 @@ type Config struct {
 	Username   string
 	Password   string
 	AutoEnable bool
+	Autosetup  bool // create the first user on a fresh Kuma from Username and Password
 
 	// Coordinator
-	CoordinatorMode string // "server" or "client" (the default)
-	CoordinatorURL  string
-	CoordinatorPort string
+	CoordinatorMode  string // "server" or "client" (the default)
+	CoordinatorURL   string
+	CoordinatorPort  string
+	CoordinatorToken string // shared secret between the server and its clients
 
 	// Status Page Configuration
 	GlobalStatusPageSlug   string
@@ -54,10 +57,12 @@ func LoadConfig() *Config {
 		Username:   username,
 		Password:   password,
 		AutoEnable: os.Getenv("KUMA_AUTO_ENABLE") == "true",
+		Autosetup:  os.Getenv("KUMA_AUTOSETUP") == "true",
 
-		CoordinatorMode: strings.ToLower(getEnvString("KUMA_COORDINATOR_MODE", "client")),
-		CoordinatorURL:  getEnvString("KUMA_COORDINATOR_URL", ""),
-		CoordinatorPort: getEnvString("KUMA_COORDINATOR_PORT", "8080"),
+		CoordinatorMode:  strings.ToLower(getEnvString("KUMA_COORDINATOR_MODE", "client")),
+		CoordinatorURL:   getEnvString("KUMA_COORDINATOR_URL", ""),
+		CoordinatorPort:  getEnvString("KUMA_COORDINATOR_PORT", "8080"),
+		CoordinatorToken: os.Getenv("KUMA_COORDINATOR_TOKEN"),
 
 		GlobalStatusPageSlug:   getEnvString("KUMA_GLOBAL_STATUS_PAGE", "none"),
 		GlobalStatusPageDomain: getEnvString("KUMA_GLOBAL_STATUS_PAGE_DOMAIN", ""),
@@ -71,6 +76,21 @@ func LoadConfig() *Config {
 		DefaultAcceptedStatusCodes: getEnvStringSlice("KUMA_DEFAULT_ACCEPTED_STATUS_CODES",
 			[]string{"200-299"}),
 	}
+}
+
+// CheckConfig fails on Kuma settings that would otherwise be ignored or unsafe: KUMA_AUTOSETUP
+// without the username and password the setup creates the first user from (LoadConfig alone
+// would just skip Kuma), and a coordinator server or remote client without the shared token
+// that keeps other hosts from driving the status pages.
+func CheckConfig() error {
+	if os.Getenv("KUMA_AUTOSETUP") == "true" && (os.Getenv("KUMA_USERNAME") == "" || os.Getenv("KUMA_PASSWORD") == "") {
+		return errors.New("KUMA_AUTOSETUP needs KUMA_USERNAME and KUMA_PASSWORD")
+	}
+	remote := strings.ToLower(os.Getenv("KUMA_COORDINATOR_MODE")) == "server" || os.Getenv("KUMA_COORDINATOR_URL") != ""
+	if remote && os.Getenv("KUMA_COORDINATOR_TOKEN") == "" {
+		return errors.New("a coordinator server or client (KUMA_COORDINATOR_MODE=server or KUMA_COORDINATOR_URL) needs KUMA_COORDINATOR_TOKEN")
+	}
+	return nil
 }
 
 func getEnvString(key string, fallback string) string {

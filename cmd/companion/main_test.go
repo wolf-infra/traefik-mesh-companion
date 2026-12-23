@@ -26,7 +26,7 @@ var appEnv = []string{
 	"NETBIRD_API_TOKEN", "NETBIRD_TARGET_IP", "NETBIRD_API_URL",
 	"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_TARGET_DOMAIN",
 	"GATUS_BRIDGE_URL", "GATUS_API_KEY", "GATUS_AUTO_ENABLE", "GATUS_OWNER",
-	"KUMA_URL", "KUMA_USERNAME", "KUMA_PASSWORD", "KUMA_COORDINATOR_MODE", "KUMA_COORDINATOR_URL",
+	"KUMA_URL", "KUMA_USERNAME", "KUMA_PASSWORD", "KUMA_COORDINATOR_MODE", "KUMA_COORDINATOR_URL", "KUMA_COORDINATOR_TOKEN",
 	"KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT",
 }
 
@@ -147,6 +147,11 @@ func TestBuildProcessors(t *testing.T) {
 		{"Cloudflare selected but not configured is skipped", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "cloudflare"}
 		}, nil, false},
+		{"Cloudflare that cannot initialize is an error", func(*testing.T) map[string]string {
+			// A token that is not a valid header value fails locally, before any network call.
+			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "cloudflare",
+				"CLOUDFLARE_API_TOKEN": "bad\ntoken", "CLOUDFLARE_TARGET_DOMAIN": "tunnel.example.net"}
+		}, nil, true},
 		{"unknown external provider is skipped", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "route53"}
 		}, nil, false},
@@ -161,8 +166,12 @@ func TestBuildProcessors(t *testing.T) {
 		}, nil, false},
 		{"Kuma configured", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma",
-				"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_COORDINATOR_URL": "http://127.0.0.1:1"}
+				"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_COORDINATOR_URL": "http://127.0.0.1:1", "KUMA_COORDINATOR_TOKEN": "t"}
 		}, []string{"Uptime Kuma"}, false},
+		{"Kuma remote client without a coordinator token fails", func(*testing.T) map[string]string {
+			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma",
+				"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_COORDINATOR_URL": "http://127.0.0.1:1"}
+		}, nil, true},
 		{"Kuma selected but not configured is skipped (used to panic)", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "MONITOR_PROVIDER": "kuma"}
 		}, nil, false},

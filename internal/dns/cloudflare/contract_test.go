@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudflare/cloudflare-go"
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/contracttest"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
@@ -27,8 +26,9 @@ import (
 const specURL = "https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.json"
 
 func TestContractCloudflareSpec(t *testing.T) {
-	spec := contracttest.Load(t, specURL)
+	spec := contracttest.Load(t, "Cloudflare", specURL)
 	record := []string{"type", "name", "content", "proxied", "ttl"}
+	spec.RequireServer(t, apiURL)
 
 	zones := spec.Operation(t, "GET", "/zones")
 	zones.RequireParams(t, "page", "per_page")
@@ -48,12 +48,7 @@ func TestContractCloudflareLive(t *testing.T) {
 	if token == "" || zone == "" {
 		t.Skip("CF_TEST_TOKEN / CF_TEST_ZONE not set (see issue #71)")
 	}
-	c := &Client{
-		cfCfg:       &Config{Token: token, Target: "example.com"},
-		pipelineCfg: &config.Pipeline{},
-		exec:        core.NewExecutor(false),
-		zoneMap:     map[string]string{},
-	}
+	c := newClient(&Config{Token: token, Target: "example.com"}, &config.Pipeline{}, core.NewExecutor(false))
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -62,25 +57,31 @@ func TestContractCloudflareLive(t *testing.T) {
 		t.Fatalf("token does not see zone %s (sees %v)", zone, c.zoneMap)
 	}
 	ctx := context.Background()
-	rc := cloudflare.ZoneIdentifier(zoneID)
-	records := func() map[string]string {
-		recs, _, err := c.api.ListDNSRecords(ctx, rc, cloudflare.ListDNSRecordsParams{})
+	ours := func() []dnsRecord {
+		recs, err := c.listRecords(ctx, zoneID)
 		if err != nil {
-			t.Fatalf("ListDNSRecords: %v", err)
+			t.Fatalf("listing records: %v", err)
 		}
-		out := map[string]string{}
+		var out []dnsRecord
 		for _, r := range recs {
 			if strings.HasPrefix(r.Name, "tmc-ci-") {
-				out[r.Name] = r.Type + " " + r.Content
+				out = append(out, r)
 			}
 		}
 		return out
 	}
-	purge := func() {
-		recs, _, _ := c.api.ListDNSRecords(ctx, rc, cloudflare.ListDNSRecordsParams{})
+	records := func() map[string]string {
+		out := map[string]string{}
+		for _, r := range ours() {
+			out[r.Name] = r.Type + " " + r.Content
+		}
+		return out
+	}
+	purge := func() { // best effort: a failed list or delete must not fail the run
+		recs, _ := c.listRecords(ctx, zoneID)
 		for _, r := range recs {
 			if strings.HasPrefix(r.Name, "tmc-ci-") {
-				_ = c.api.DeleteDNSRecord(ctx, rc, r.ID)
+				_ = c.deleteRecord(ctx, zoneID, r.ID)
 			}
 		}
 	}
