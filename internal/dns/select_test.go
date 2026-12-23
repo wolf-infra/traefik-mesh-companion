@@ -191,6 +191,16 @@ func TestSelectHostsEdgeCases(t *testing.T) {
 			wantIgnored: set(),
 		},
 		{
+			name: "an entrypoint filter matches whole names only",
+			services: []core.Service{
+				{Routers: []core.Router{{Name: "a", Hosts: []string{"a.zone"}, EntryPoints: []string{"https"}}}},
+				{Routers: []core.Router{{Name: "b", Hosts: []string{"b.zone"}, EntryPoints: []string{"https-lan"}}}},
+			},
+			pipeline:    config.Pipeline{FilterLabel: "traefik.http.routers.*.entrypoints", FilterValue: "https"},
+			wantActive:  set("a.zone"),
+			wantIgnored: set(),
+		},
+		{
 			name: "unmanaged hosts filtered out of the pipeline are not protected",
 			services: []core.Service{
 				{Labels: map[string]string{"mesh.managed": "false"}, Routers: []core.Router{r("a", "a.zone")}},
@@ -247,7 +257,11 @@ func TestMatchFilter(t *testing.T) {
 	}{
 		{"websecure", "websecure", true},
 		{"web,websecure", " nope , websecure", true},
-		{"websecure", "secure", true}, // substring match, as documented
+		{"websecure", "secure", false}, // exact match only
+		{"https-lan", "https", false},
+		{"web,https-lan", "https", false},
+		{"web, https", "https", true}, // label values are trimmed too
+		{"mesh,lan", "lan,wan", true},
 		{"web", "websecure", false},
 		{"web", " , ", false},
 		{"web", "", false},

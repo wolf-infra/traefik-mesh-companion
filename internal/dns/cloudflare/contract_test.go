@@ -27,7 +27,7 @@ const specURL = "https://raw.githubusercontent.com/cloudflare/api-schemas/main/o
 
 func TestContractCloudflareSpec(t *testing.T) {
 	spec := contracttest.Load(t, "Cloudflare", specURL)
-	record := []string{"type", "name", "content", "proxied", "ttl"}
+	record := []string{"type", "name", "content", "proxied", "ttl", "comment"} // comment carries DNS_OWNER
 	spec.RequireServer(t, apiURL)
 
 	zones := spec.Operation(t, "GET", "/zones")
@@ -48,7 +48,7 @@ func TestContractCloudflareLive(t *testing.T) {
 	if token == "" || zone == "" {
 		t.Skip("CF_TEST_TOKEN / CF_TEST_ZONE not set (see issue #71)")
 	}
-	c := newClient(&Config{Token: token, Target: "example.com"}, &config.Pipeline{}, core.NewExecutor(false))
+	c := newClient(&Config{Token: token, Target: "example.com"}, &config.Pipeline{}, core.NewExecutor(false), "tmc-ci")
 	c.guard.Force = true // the brake is unit-tested; deletions still wait one sync
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -74,7 +74,7 @@ func TestContractCloudflareLive(t *testing.T) {
 	records := func() map[string]string {
 		out := map[string]string{}
 		for _, r := range ours() {
-			out[r.Name] = r.Type + " " + r.Content
+			out[r.Name] = r.Type + " " + r.Content + " # " + r.Comment
 		}
 		return out
 	}
@@ -97,10 +97,10 @@ func TestContractCloudflareLive(t *testing.T) {
 		cleanup bool
 		want    map[string]string
 	}{
-		{"create", "example.com", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.com"}},
-		{"update", "example.org", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.org"}},
-		{"no change", "example.org", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.org"}},
-		{"cleanup waits one sync", "example.org", nil, true, map[string]string{host: "CNAME example.org"}},
+		{"create", "example.com", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.com # managed-by: tmc-ci"}},
+		{"update", "example.org", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.org # managed-by: tmc-ci"}},
+		{"no change", "example.org", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.org # managed-by: tmc-ci"}},
+		{"cleanup waits one sync", "example.org", nil, true, map[string]string{host: "CNAME example.org # managed-by: tmc-ci"}},
 		{"cleanup", "example.org", nil, true, map[string]string{}},
 	}
 	for _, s := range steps {

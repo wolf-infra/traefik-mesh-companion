@@ -36,6 +36,7 @@ type dnsRecord struct {
 	Content string `json:"content"`
 	Proxied bool   `json:"proxied"`
 	TTL     int    `json:"ttl"`
+	Comment string `json:"comment"` // "managed-by: <DNS_OWNER>", see ownerPrefix
 }
 
 // Requests that hit a network error, a 429 or a 5xx are retried this many times, waiting

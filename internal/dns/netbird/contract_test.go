@@ -31,7 +31,9 @@ func TestContractNetBirdSpec(t *testing.T) {
 
 	spec.Operation(t, "GET", "/api/dns/zones").RequireResponseFields(t, "200", "id", "name")
 	spec.Operation(t, "GET", "/api/dns/zones/{zoneId}/records").RequireResponseFields(t, "200", append(record, "id")...)
-	spec.Operation(t, "POST", "/api/dns/zones/{zoneId}/records").RequireRequestFields(t, record...)
+	create := spec.Operation(t, "POST", "/api/dns/zones/{zoneId}/records")
+	create.RequireRequestFields(t, record...)
+	create.RequireResponseFields(t, "200", "id") // TMC remembers the records it created by ID
 	spec.Operation(t, "PUT", "/api/dns/zones/{zoneId}/records/{recordId}").RequireRequestFields(t, record...)
 	spec.Operation(t, "DELETE", "/api/dns/zones/{zoneId}/records/{recordId}")
 }
@@ -51,6 +53,7 @@ func TestContractNetBirdLive(t *testing.T) {
 		exec:        core.NewExecutor(false),
 		httpClient:  &http.Client{Timeout: 30 * time.Second},
 		zoneMap:     map[string]string{},
+		owned:       map[string]bool{},
 		now:         time.Now,
 		guard:       core.DeleteGuard{Force: true}, // the brake is unit-tested; deletions still wait one sync
 	}

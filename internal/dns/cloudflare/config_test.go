@@ -9,11 +9,11 @@ func TestLoadConfig(t *testing.T) {
 		name    string
 		token   string
 		target  string
-		wantNil bool
+		wantErr bool
 	}{
-		{name: "nothing set", wantNil: true},
-		{name: "token without target", token: "cf-token", wantNil: true},
-		{name: "target without token", target: "tunnel.example.net", wantNil: true},
+		{name: "nothing set", wantErr: true},
+		{name: "token without target", token: "cf-token", wantErr: true},
+		{name: "target without token", target: "tunnel.example.net", wantErr: true},
 		{name: "hostname target", token: "cf-token", target: "tunnel.example.net"},
 		{name: "IP target", token: "cf-token", target: "203.0.113.7"},
 	}
@@ -22,15 +22,15 @@ func TestLoadConfig(t *testing.T) {
 			t.Setenv("CLOUDFLARE_API_TOKEN", tc.token)
 			t.Setenv("CLOUDFLARE_TARGET_DOMAIN", tc.target)
 
-			cfg := LoadConfig()
-			if tc.wantNil {
-				if cfg != nil {
-					t.Errorf("LoadConfig() = %+v, want nil", cfg)
+			cfg, err := LoadConfig()
+			if tc.wantErr {
+				if want := "CLOUDFLARE_API_TOKEN and CLOUDFLARE_TARGET_DOMAIN must both be set"; err == nil || err.Error() != want {
+					t.Errorf("LoadConfig() = %+v, %v; want error %q", cfg, err, want)
 				}
 				return
 			}
-			if cfg == nil || cfg.Token != tc.token || cfg.Target != tc.target {
-				t.Errorf("LoadConfig() = %+v, want token=%q target=%q", cfg, tc.token, tc.target)
+			if err != nil || cfg.Token != tc.token || cfg.Target != tc.target {
+				t.Errorf("LoadConfig() = %+v, %v; want token=%q target=%q", cfg, err, tc.token, tc.target)
 			}
 		})
 	}

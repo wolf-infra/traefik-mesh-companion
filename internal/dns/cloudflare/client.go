@@ -1,6 +1,7 @@
 package cloudflare
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/wolf-361/traefik-mesh-companion/internal/config"
@@ -20,6 +22,7 @@ var _ core.Processor = (*Client)(nil)
 
 type Client struct {
 	cfCfg       *Config
+	owner       string // DNS_OWNER; marks the records this instance manages
 	pipelineCfg *config.Pipeline
 	exec        *core.Executor
 
@@ -39,23 +42,25 @@ type Client struct {
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration, cleanupForce bool) *Client {
-	cfCfg := LoadConfig()
-	if cfCfg == nil {
-		slog.Debug("Cloudflare configuration missing, skipping initialization")
-		return nil
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration, owner string, cleanupForce bool) (*Client, error) {
+	cfCfg, err := LoadConfig()
+	if err != nil {
+		return nil, err
 	}
+	slog.Info("External DNS enabled", "provider", "cloudflare", "filter", pipelineCfg.Filter(),
+		"cleanup", pipelineCfg.Cleanup, "cleanup_force", cleanupForce, "target", cfCfg.Target, "owner", owner)
 
-	c := newClient(cfCfg, pipelineCfg, exec)
+	c := newClient(cfCfg, pipelineCfg, exec, owner)
 	c.resync = resync
 	c.guard.Force = cleanupForce
-	return c
+	return c, nil
 }
 
 // newClient builds a Client for the real API. The live contract test uses it too.
-func newClient(cfCfg *Config, pipelineCfg *config.Pipeline, exec *core.Executor) *Client {
+func newClient(cfCfg *Config, pipelineCfg *config.Pipeline, exec *core.Executor, owner string) *Client {
 	return &Client{
 		cfCfg:       cfCfg,
+		owner:       owner,
 		pipelineCfg: pipelineCfg,
 		exec:        exec,
 		http:        &http.Client{Timeout: 30 * time.Second},
@@ -174,38 +179,55 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 		return err
 	}
 
+	mine := ownerPrefix + c.owner
 	var errs []error
 	for host := range activeHosts {
-		correct, stale := false, ""
-		for _, rec := range records {
-			if rec.Name != host {
+		// A record of a type that cannot coexist with TMC's is ours to fix (owned), ours to take
+		// over (unowned and already exactly right), or in the way (anything else).
+		var correct, stale, adopt, blocker *dnsRecord
+		for i := range records {
+			rec := &records[i]
+			if rec.Name != host || !provider.CanBecome(rec.Type, recordType) {
 				continue
 			}
-			if rec.Type == recordType && rec.Content == target {
-				correct = true
-				break
-			}
-			if stale == "" && provider.CanBecome(rec.Type, recordType) {
-				stale = rec.ID
+			exact := rec.Type == recordType && rec.Content == target
+			switch {
+			case rec.Comment == mine && exact:
+				correct = rec
+			case rec.Comment == mine:
+				stale = cmp.Or(stale, rec)
+			case exact && !strings.HasPrefix(rec.Comment, ownerPrefix):
+				adopt = cmp.Or(adopt, rec)
+			default:
+				blocker = cmp.Or(blocker, rec)
 			}
 		}
 
 		switch {
-		case correct:
-		case stale != "":
+		case correct != nil:
+		case stale != nil:
 			errs = append(errs, c.exec.Run("update Cloudflare record", func() error {
-				return c.editRecord(ctx, zoneID, stale, desired(recordType, host, target))
+				return c.editRecord(ctx, zoneID, stale.ID, desired(recordType, host, target, mine))
 			}, "host", host, "target", target))
+		case adopt != nil:
+			// Made by hand or by TMC before 2.0: only the owner is added, its settings are kept.
+			rec := *adopt
+			rec.Comment = mine
+			errs = append(errs, c.exec.Run("adopt Cloudflare record", func() error {
+				return c.editRecord(ctx, zoneID, rec.ID, rec)
+			}, "host", host, "target", target))
+		case blocker != nil:
+			errs = append(errs, blockedError(host, *blocker))
 		default:
 			errs = append(errs, c.exec.Run("create Cloudflare record", func() error {
-				return c.createRecord(ctx, zoneID, desired(recordType, host, target))
+				return c.createRecord(ctx, zoneID, desired(recordType, host, target, mine))
 			}, "host", host, "target", target))
 		}
 	}
 
 	if cleanup {
 		for _, rec := range records {
-			if rec.Content == target && rec.Type == recordType {
+			if rec.Comment == mine {
 				stale.Owned++
 				if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] {
 					stale.Delete(zoneID+"/"+rec.ID, func() error {
@@ -221,7 +243,19 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 	return errors.Join(errs...)
 }
 
-// desired is the record TMC wants: proxied, with automatic TTL (1).
-func desired(recordType, name, content string) dnsRecord {
-	return dnsRecord{Type: recordType, Name: name, Content: content, Proxied: true, TTL: 1}
+// ownerPrefix starts the comment of every record TMC manages; DNS_OWNER follows. The comment
+// shows in the Cloudflare dashboard, so it stays readable.
+const ownerPrefix = "managed-by: "
+
+// blockedError explains why TMC cannot publish host: rec is in the way and is not its own.
+func blockedError(host string, rec dnsRecord) error {
+	if owner, ok := strings.CutPrefix(rec.Comment, ownerPrefix); ok {
+		return fmt.Errorf("%s: its %s record is owned by %q, leaving it alone (another TMC instance publishes this host)", host, rec.Type, owner)
+	}
+	return fmt.Errorf("%s: its %s record to %s is not managed by TMC, leaving it alone (delete it, or set its comment to %q to hand it over)", host, rec.Type, rec.Content, ownerPrefix+"<DNS_OWNER>")
+}
+
+// desired is the record TMC wants: proxied, with automatic TTL (1), marked with its owner.
+func desired(recordType, name, content, comment string) dnsRecord {
+	return dnsRecord{Type: recordType, Name: name, Content: content, Proxied: true, TTL: 1, Comment: comment}
 }

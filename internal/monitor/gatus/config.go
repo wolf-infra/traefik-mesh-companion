@@ -1,9 +1,10 @@
 package gatus
 
 import (
-	"log/slog"
+	"errors"
 	"os"
-	"strconv"
+
+	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 )
 
 type Config struct {
@@ -15,20 +16,17 @@ type Config struct {
 	Owner string
 }
 
-func LoadConfig() *Config {
+// LoadConfig fetches Gatus variables and fails when one is missing or unreadable.
+func LoadConfig() (*Config, error) {
 	url := os.Getenv("GATUS_BRIDGE_URL")
-	apiKey := os.Getenv("GATUS_API_KEY")
-
-	slog.Debug("Raw Gatus Environment Variables",
-		"bridge_url", url,
-		"api_key_length", len(apiKey),
-		"auto_enable", os.Getenv("GATUS_AUTO_ENABLE"),
-		"owner", os.Getenv("GATUS_OWNER"),
-		"cleanup", os.Getenv("GATUS_CLEANUP"),
-	)
-
 	if url == "" {
-		return nil
+		return nil, errors.New("GATUS_BRIDGE_URL must be set")
+	}
+	env := &config.Env{}
+	autoEnable := env.Bool("GATUS_AUTO_ENABLE", false)
+	cleanup := env.Bool("GATUS_CLEANUP", true)
+	if err := env.Err(); err != nil {
+		return nil, err
 	}
 	owner := os.Getenv("GATUS_OWNER")
 	if owner == "" {
@@ -36,23 +34,9 @@ func LoadConfig() *Config {
 	}
 	return &Config{
 		BridgeURL:  url,
-		APIKey:     apiKey,
-		AutoEnable: os.Getenv("GATUS_AUTO_ENABLE") == "true",
+		APIKey:     os.Getenv("GATUS_API_KEY"),
+		AutoEnable: autoEnable,
 		Owner:      owner,
-		Cleanup:    parseCleanup(os.Getenv("GATUS_CLEANUP")),
-	}
-}
-
-// parseCleanup reads GATUS_CLEANUP with strconv.ParseBool. Unset keeps cleanup on; a value it
-// cannot read turns it off, the side that never deletes.
-func parseCleanup(v string) bool {
-	if v == "" {
-		return true
-	}
-	on, err := strconv.ParseBool(v)
-	if err != nil {
-		slog.Warn("GATUS_CLEANUP is not a boolean, disabling cleanup", "value", v)
-		return false
-	}
-	return on
+		Cleanup:    cleanup,
+	}, nil
 }

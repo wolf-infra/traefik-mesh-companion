@@ -1,7 +1,9 @@
 package netbird
 
 import (
-	"log/slog"
+	"errors"
+	"fmt"
+	"net"
 	"os"
 	"strings"
 )
@@ -13,20 +15,19 @@ type Config struct {
 	Target string
 }
 
-// LoadConfig fetches NetBird variables. Returns nil if core requirements are missing.
-func LoadConfig() *Config {
+// LoadConfig fetches NetBird variables and fails when one is missing or invalid.
+func LoadConfig() (*Config, error) {
 	token := os.Getenv("NETBIRD_API_TOKEN")
 	target := os.Getenv("NETBIRD_TARGET_IP")
 	customURL := os.Getenv("NETBIRD_API_URL")
 
-	slog.Debug("Raw NetBird Environment Variables",
-		"target", target,
-		"custom_url", customURL,
-		"token_length", len(token),
-	)
-
 	if token == "" || target == "" {
-		return nil
+		return nil, errors.New("NETBIRD_API_TOKEN and NETBIRD_TARGET_IP must both be set")
+	}
+	// NetBird only gets A records.
+	ip := net.ParseIP(target).To4()
+	if ip == nil || strings.Contains(target, ":") {
+		return nil, fmt.Errorf("NETBIRD_TARGET_IP=%q is not an IPv4 address", target)
 	}
 
 	apiURL := "https://api.netbird.io/api"
@@ -38,5 +39,5 @@ func LoadConfig() *Config {
 		Token:  token,
 		APIURL: strings.TrimRight(apiURL, "/"),
 		Target: target,
-	}
+	}, nil
 }
