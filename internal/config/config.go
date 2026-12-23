@@ -15,6 +15,7 @@ func Load() *Config {
 		DryRun:            parseDryRun(os.Getenv("DRY_RUN")),
 		SyncInterval:      parseDuration(os.Getenv("SYNC_INTERVAL"), 1*time.Minute),
 		DNSResyncInterval: parseResync(os.Getenv("DNS_RESYNC_INTERVAL")),
+		DNSOwner:          getEnvOrDefault("DNS_OWNER", "traefik-mesh-companion"),
 		MonitorProvider:   strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
 		Watcher:           strings.ToLower(getEnvOrDefault("WATCHER", "docker")),
 	}
@@ -51,6 +52,7 @@ func Load() *Config {
 		"dry_run", cfg.DryRun,
 		"sync_interval", cfg.SyncInterval,
 		"dns_resync_interval", cfg.DNSResyncInterval,
+		"dns_owner", cfg.DNSOwner,
 	)
 
 	return cfg

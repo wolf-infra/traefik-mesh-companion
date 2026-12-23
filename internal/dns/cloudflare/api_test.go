@@ -66,7 +66,7 @@ func TestCall(t *testing.T) {
 
 func TestCallRequest(t *testing.T) {
 	c, last := rawServer(t, 200, `{"success":true,"result":{}}`)
-	r := desired("CNAME", "app.example.com", "tunnel.example.net")
+	r := desired("CNAME", "app.example.com", "tunnel.example.net", "managed-by: tmc")
 	if err := c.editRecord(context.Background(), "z/1", "r 1", r); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestCallRequest(t *testing.T) {
 	}
 	var sent map[string]any
 	_ = json.Unmarshal(last.body, &sent)
-	if sent["proxied"] != true || sent["ttl"] != float64(1) || sent["type"] != "CNAME" || sent["id"] != nil {
+	if sent["proxied"] != true || sent["ttl"] != float64(1) || sent["type"] != "CNAME" || sent["comment"] != "managed-by: tmc" || sent["id"] != nil {
 		t.Errorf("body = %s", last.body)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,11 +33,17 @@ func cname(id, name, content string) fakeRecord {
 	return fakeRecord{ID: id, Type: "CNAME", Name: name, Content: content, TTL: 1}
 }
 
+// owned marks r as created by the test client's owner.
+func owned(r fakeRecord) fakeRecord {
+	r.Comment = "managed-by: " + testOwner
+	return r
+}
+
 func TestNew(t *testing.T) {
 	t.Run("missing config returns nil", func(t *testing.T) {
 		t.Setenv("CLOUDFLARE_API_TOKEN", "")
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", "")
-		if c := New(&config.Pipeline{}, nil, 0); c != nil {
+		if c := New(&config.Pipeline{}, nil, 0, "tmc"); c != nil {
 			t.Errorf("New() = %+v, want nil", c)
 		}
 	})
@@ -45,11 +52,11 @@ func TestNew(t *testing.T) {
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", tunnel)
 		exec := core.NewExecutor(true)
 		p := &config.Pipeline{}
-		c := New(p, exec, time.Hour)
+		c := New(p, exec, time.Hour, "roma")
 		if c == nil {
 			t.Fatal("New() = nil")
 		}
-		if c.pipelineCfg != p || c.exec != exec || c.zoneMap == nil || c.cfCfg.Target != tunnel || c.resync != time.Hour || c.now == nil {
+		if c.pipelineCfg != p || c.exec != exec || c.zoneMap == nil || c.cfCfg.Target != tunnel || c.resync != time.Hour || c.now == nil || c.owner != "roma" {
 			t.Errorf("client not wired: %+v", c)
 		}
 	})
@@ -107,7 +114,7 @@ func TestInit(t *testing.T) {
 }
 
 func TestSync(t *testing.T) {
-	stale := cname("r9", "gone.example.com", tunnel)
+	stale := owned(cname("r9", "gone.example.com", tunnel))
 
 	tests := []struct {
 		name       string
@@ -126,7 +133,7 @@ func TestSync(t *testing.T) {
 			name:       "hostname target creates a proxied CNAME",
 			zones:      []fakeZone{zoneExample},
 			active:     hosts("app.example.com"),
-			wantState:  []string{"z1/app.example.com=tunnel.example.net(CNAME)+proxy"},
+			wantState:  []string{"z1/app.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"},
 			wantWrites: []string{"POST /zones/z1/dns_records"},
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
@@ -135,7 +142,7 @@ func TestSync(t *testing.T) {
 			zones:      []fakeZone{zoneExample},
 			target:     "203.0.113.7",
 			active:     hosts("app.example.com"),
-			wantState:  []string{"z1/app.example.com=203.0.113.7(A)+proxy"},
+			wantState:  []string{"z1/app.example.com=203.0.113.7(A)+proxy[managed-by: tmc]"},
 			wantWrites: []string{"POST /zones/z1/dns_records"},
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
@@ -144,25 +151,25 @@ func TestSync(t *testing.T) {
 			zones:      []fakeZone{zoneExample},
 			target:     "2001:db8::1",
 			active:     hosts("app.example.com"),
-			wantState:  []string{"z1/app.example.com=2001:db8::1(AAAA)+proxy"},
+			wantState:  []string{"z1/app.example.com=2001:db8::1(AAAA)+proxy[managed-by: tmc]"},
 			wantWrites: []string{"POST /zones/z1/dns_records"},
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
 		{
-			name:       "updates a CNAME pointing elsewhere",
+			name:       "updates a CNAME it owns pointing elsewhere",
 			zones:      []fakeZone{zoneExample},
-			existing:   map[string][]fakeRecord{"z1": {cname("r1", "app.example.com", "old.example.net")}},
+			existing:   map[string][]fakeRecord{"z1": {owned(cname("r1", "app.example.com", "old.example.net"))}},
 			active:     hosts("app.example.com"),
-			wantState:  []string{"z1/app.example.com=tunnel.example.net(CNAME)+proxy"},
+			wantState:  []string{"z1/app.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"},
 			wantWrites: []string{"PATCH /zones/z1/dns_records/r1"},
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
 		{
 			name:       "switches an A record to a CNAME when the target becomes a hostname",
 			zones:      []fakeZone{zoneExample},
-			existing:   map[string][]fakeRecord{"z1": {{ID: "r1", Type: "A", Name: "app.example.com", Content: "203.0.113.7"}}},
+			existing:   map[string][]fakeRecord{"z1": {owned(fakeRecord{ID: "r1", Type: "A", Name: "app.example.com", Content: "203.0.113.7"})}},
 			active:     hosts("app.example.com"),
-			wantState:  []string{"z1/app.example.com=tunnel.example.net(CNAME)+proxy"},
+			wantState:  []string{"z1/app.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"},
 			wantWrites: []string{"PATCH /zones/z1/dns_records/r1"},
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
@@ -172,10 +179,10 @@ func TestSync(t *testing.T) {
 			target: "203.0.113.10",
 			existing: map[string][]fakeRecord{"z1": {
 				{ID: "aaaa", Type: "AAAA", Name: "app.example.com", Content: "2001:db8::1"},
-				{ID: "a", Type: "A", Name: "app.example.com", Content: "203.0.113.10"},
+				owned(fakeRecord{ID: "a", Type: "A", Name: "app.example.com", Content: "203.0.113.10"}),
 			}},
 			active:    hosts("app.example.com"),
-			wantState: []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)"},
+			wantState: []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)[managed-by: tmc]"},
 			wantReads: []string{"GET /zones/z1/dns_records"},
 		},
 		{
@@ -184,16 +191,16 @@ func TestSync(t *testing.T) {
 			target:     "203.0.113.10",
 			existing:   map[string][]fakeRecord{"z1": {{ID: "aaaa", Type: "AAAA", Name: "app.example.com", Content: "2001:db8::1"}}},
 			active:     hosts("app.example.com"),
-			wantState:  []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)+proxy"},
+			wantState:  []string{"z1/app.example.com=2001:db8::1(AAAA)", "z1/app.example.com=203.0.113.10(A)+proxy[managed-by: tmc]"},
 			wantWrites: []string{"POST /zones/z1/dns_records"},
 			wantReads:  []string{"GET /zones/z1/dns_records"},
 		},
 		{
 			name:      "leaves a correct record alone, even if proxying was turned off by hand",
 			zones:     []fakeZone{zoneExample},
-			existing:  map[string][]fakeRecord{"z1": {cname("r1", "app.example.com", tunnel)}},
+			existing:  map[string][]fakeRecord{"z1": {owned(cname("r1", "app.example.com", tunnel))}},
 			active:    hosts("app.example.com"),
-			wantState: []string{"z1/app.example.com=tunnel.example.net(CNAME)"},
+			wantState: []string{"z1/app.example.com=tunnel.example.net(CNAME)[managed-by: tmc]"},
 			wantReads: []string{"GET /zones/z1/dns_records"},
 		},
 		{
@@ -207,7 +214,7 @@ func TestSync(t *testing.T) {
 			cleanup: true,
 			wantState: []string{
 				"z1/app.example.com=mail.example.com(MX)",
-				"z1/app.example.com=tunnel.example.net(CNAME)+proxy",
+				"z1/app.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]",
 				"z1/app.example.com=v=verify(TXT)",
 			},
 			wantWrites: []string{"POST /zones/z1/dns_records"},
@@ -222,7 +229,7 @@ func TestSync(t *testing.T) {
 			name:       "nested zones: host goes to the most specific zone",
 			zones:      []fakeZone{zoneExample, zoneSub},
 			active:     hosts("a.sub.example.com", "b.example.com"),
-			wantState:  []string{"z1/b.example.com=tunnel.example.net(CNAME)+proxy", "z2/a.sub.example.com=tunnel.example.net(CNAME)+proxy"},
+			wantState:  []string{"z1/b.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]", "z2/a.sub.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"},
 			wantWrites: []string{"POST /zones/z1/dns_records", "POST /zones/z2/dns_records"},
 			wantReads:  []string{"GET /zones/z1/dns_records", "GET /zones/z2/dns_records"},
 		},
@@ -240,25 +247,32 @@ func TestSync(t *testing.T) {
 			existing:  map[string][]fakeRecord{"z1": {stale}},
 			ignored:   hosts("gone.example.com"),
 			cleanup:   true,
-			wantState: []string{"z1/gone.example.com=tunnel.example.net(CNAME)"},
+			wantState: []string{"z1/gone.example.com=tunnel.example.net(CNAME)[managed-by: tmc]"},
 			wantReads: []string{"GET /zones/z1/dns_records"},
 		},
 		{
-			name:  "cleanup keeps records it does not own",
+			name:  "cleanup keeps records it does not own, even ones pointing at the target",
 			zones: []fakeZone{zoneExample},
 			existing: map[string][]fakeRecord{"z1": {
 				cname("r1", "blog.example.com", "ghost.io"),
 				{ID: "r2", Type: "A", Name: "ip.example.com", Content: tunnel},
+				cname("r3", "manual.example.com", tunnel), // a tunnel CNAME made by hand
+				{ID: "r4", Type: "CNAME", Name: "peer.example.com", Content: tunnel, Comment: "managed-by: firenze"},
 			}},
-			cleanup:   true,
-			wantState: []string{"z1/blog.example.com=ghost.io(CNAME)", "z1/ip.example.com=tunnel.example.net(A)"},
+			cleanup: true,
+			wantState: []string{
+				"z1/blog.example.com=ghost.io(CNAME)",
+				"z1/ip.example.com=tunnel.example.net(A)",
+				"z1/manual.example.com=tunnel.example.net(CNAME)",
+				"z1/peer.example.com=tunnel.example.net(CNAME)[managed-by: firenze]",
+			},
 			wantReads: []string{"GET /zones/z1/dns_records"},
 		},
 		{
 			name:      "without cleanup, stale records stay and idle zones are not read",
 			zones:     []fakeZone{zoneExample, zoneOther},
 			existing:  map[string][]fakeRecord{"z1": {stale}},
-			wantState: []string{"z1/gone.example.com=tunnel.example.net(CNAME)"},
+			wantState: []string{"z1/gone.example.com=tunnel.example.net(CNAME)[managed-by: tmc]"},
 		},
 		{
 			name:      "with cleanup, every zone is read even without hosts",
@@ -275,13 +289,13 @@ func TestSync(t *testing.T) {
 		{
 			name:     "dry run writes nothing",
 			zones:    []fakeZone{zoneExample},
-			existing: map[string][]fakeRecord{"z1": {stale, cname("r1", "app.example.com", "old.example.net")}},
+			existing: map[string][]fakeRecord{"z1": {stale, owned(cname("r1", "app.example.com", "old.example.net"))}},
 			active:   hosts("app.example.com", "new.example.com"),
 			cleanup:  true,
 			dryRun:   true,
 			wantState: []string{
-				"z1/app.example.com=old.example.net(CNAME)",
-				"z1/gone.example.com=tunnel.example.net(CNAME)",
+				"z1/app.example.com=old.example.net(CNAME)[managed-by: tmc]",
+				"z1/gone.example.com=tunnel.example.net(CNAME)[managed-by: tmc]",
 			},
 			wantReads: []string{"GET /zones/z1/dns_records"},
 		},
@@ -319,7 +333,7 @@ func TestSyncReadsEveryPageOfRecords(t *testing.T) {
 	f, srv := newFakeCloudflare(t, zoneExample)
 	n := recordsPerPage + 1
 	for i := range n {
-		f.records["z1"] = append(f.records["z1"], cname(fmt.Sprintf("r%d", i), fmt.Sprintf("h%d.example.com", i), tunnel))
+		f.records["z1"] = append(f.records["z1"], owned(cname(fmt.Sprintf("r%d", i), fmt.Sprintf("h%d.example.com", i), tunnel)))
 	}
 	c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
 	f.resetCalls()
@@ -338,8 +352,8 @@ func TestSyncReadsEveryPageOfRecords(t *testing.T) {
 
 func TestSyncErrors(t *testing.T) {
 	existing := []fakeRecord{
-		cname("r1", "app.example.com", "old.example.net"),
-		cname("r9", "gone.example.com", tunnel),
+		owned(cname("r1", "app.example.com", "old.example.net")),
+		owned(cname("r9", "gone.example.com", tunnel)),
 	}
 	tests := []struct {
 		name  string
@@ -371,7 +385,7 @@ func TestSyncErrors(t *testing.T) {
 		if err := c.Sync(hosts("a.example.com", "b.other.org"), nil, tunnel, false); err == nil {
 			t.Error("Sync() = nil, want error")
 		}
-		if got, want := f.state(), []string{"z3/b.other.org=tunnel.example.net(CNAME)+proxy"}; !reflect.DeepEqual(got, want) {
+		if got, want := f.state(), []string{"z3/b.other.org=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("records = %v, want %v", got, want)
 		}
 	})
@@ -382,11 +396,86 @@ func TestSyncErrors(t *testing.T) {
 		c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
 		f.fail["PATCH /zones/z1/dns_records/r1"] = 400
 		_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, tunnel, true)
-		want := []string{"z1/app.example.com=old.example.net(CNAME)", "z1/new.example.com=tunnel.example.net(CNAME)+proxy"}
+		want := []string{"z1/app.example.com=old.example.net(CNAME)[managed-by: tmc]", "z1/new.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"}
 		if got := f.state(); !reflect.DeepEqual(got, want) {
 			t.Errorf("records = %v, want %v", got, want)
 		}
 	})
+}
+
+func TestSyncOwnership(t *testing.T) {
+	t.Run("two instances sharing a target never delete each other's records", func(t *testing.T) {
+		f, srv := newFakeCloudflare(t, zoneExample)
+		roma := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
+		roma.owner = "roma"
+		firenze := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
+		firenze.owner = "firenze"
+
+		for i := range 2 { // the second round is a resync: nothing may change
+			if err := roma.Sync(hosts("a.example.com"), nil, tunnel, true); err != nil {
+				t.Fatalf("round %d: roma: %v", i, err)
+			}
+			if err := firenze.Sync(hosts("b.example.com"), nil, tunnel, true); err != nil {
+				t.Fatalf("round %d: firenze: %v", i, err)
+			}
+		}
+		want := []string{
+			"z1/a.example.com=tunnel.example.net(CNAME)+proxy[managed-by: roma]",
+			"z1/b.example.com=tunnel.example.net(CNAME)+proxy[managed-by: firenze]",
+		}
+		if got := f.state(); !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("an unowned record matching what it wants is adopted once, keeping its settings", func(t *testing.T) {
+		f, srv := newFakeCloudflare(t, zoneExample)
+		f.records["z1"] = []fakeRecord{cname("r1", "app.example.com", tunnel)} // not proxied
+		c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
+		f.resetCalls()
+
+		for range 2 {
+			if err := c.Sync(hosts("app.example.com"), nil, tunnel, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, want := f.writeCalls(), []string{"PATCH /zones/z1/dns_records/r1"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("writes = %v, want %v", got, want)
+		}
+		if got, want := f.state(), []string{"z1/app.example.com=tunnel.example.net(CNAME)[managed-by: tmc]"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("records = %v, want %v", got, want)
+		}
+	})
+
+	blocked := []struct {
+		name, wantErr string
+		existing      fakeRecord
+	}{
+		{"a record of another owner blocking a create is reported", `owned by "firenze"`,
+			fakeRecord{ID: "r1", Type: "CNAME", Name: "app.example.com", Content: tunnel, Comment: "managed-by: firenze"}},
+		{"an unowned record pointing elsewhere is reported", "not managed by TMC",
+			cname("r1", "app.example.com", "old.example.net")},
+	}
+	for _, tc := range blocked {
+		t.Run(tc.name, func(t *testing.T) {
+			f, srv := newFakeCloudflare(t, zoneExample)
+			f.records["z1"] = []fakeRecord{tc.existing}
+			c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
+			f.resetCalls()
+			before := f.state()
+
+			err := c.Sync(hosts("app.example.com"), nil, tunnel, true)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), "app.example.com") {
+				t.Errorf("Sync() = %v, want an error naming the host and %q", err, tc.wantErr)
+			}
+			if w := f.writeCalls(); len(w) != 0 {
+				t.Errorf("writes = %v, want none", w)
+			}
+			if got := f.state(); !reflect.DeepEqual(got, before) {
+				t.Errorf("records = %v, want unchanged %v", got, before)
+			}
+		})
+	}
 }
 
 func svc(name string, labels map[string]string) core.Service {
@@ -410,7 +499,7 @@ func TestProcess(t *testing.T) {
 		if err := c.Process([]core.Service{public, private}); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := f.state(), []string{"z1/pub.example.com=tunnel.example.net(CNAME)+proxy"}; !reflect.DeepEqual(got, want) {
+		if got, want := f.state(), []string{"z1/pub.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("records = %v, want %v", got, want)
 		}
 	})
@@ -449,7 +538,7 @@ func TestProcess(t *testing.T) {
 		if err := c.Process([]core.Service{public}); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := f.state(), []string{"z1/pub.example.com=tunnel.example.net(CNAME)+proxy"}; !reflect.DeepEqual(got, want) {
+		if got, want := f.state(), []string{"z1/pub.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("records = %v, want %v", got, want)
 		}
 	})
@@ -488,7 +577,7 @@ func TestProcessResync(t *testing.T) {
 	if err := c.Process(services); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"z1/pub.example.com=tunnel.example.net(CNAME)+proxy", "z3/pub.other.org=tunnel.example.net(CNAME)+proxy"}
+	want := []string{"z1/pub.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]", "z3/pub.other.org=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"}
 	if got := f.state(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the interval: records = %v, want %v (deleted record repaired, new zone used)", got, want)
 	}
