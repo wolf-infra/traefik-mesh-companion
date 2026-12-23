@@ -26,8 +26,9 @@ import (
 const specURL = "https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.json"
 
 func TestContractCloudflareSpec(t *testing.T) {
-	spec := contracttest.Load(t, specURL)
+	spec := contracttest.Load(t, "Cloudflare", specURL)
 	record := []string{"type", "name", "content", "proxied", "ttl"}
+	spec.RequireServer(t, apiURL)
 
 	zones := spec.Operation(t, "GET", "/zones")
 	zones.RequireParams(t, "page", "per_page")

@@ -20,7 +20,16 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: go test -tags contract -count=1 -v -run 'Contract.*Spec|TestHelpers' ./internal/contracttest/ ./internal/dns/...
+      - run: go test -tags contract -count=1 -v -run 'Contract.*Spec|TestHelpers|TestNotice' ./internal/contracttest/ ./internal/dns/...
+        env:
+          CONTRACT_NOTICES: ${{ runner.temp }}/notices # one Markdown file per deprecation or base URL change
+      - name: Keep deprecation notices for the report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notices
+          path: ${{ runner.temp }}/notices
+          if-no-files-found: ignore
 
   services:
     name: Uptime Kuma and gatus-api-bridge
@@ -72,6 +81,34 @@ jobs:
     permissions:
       issues: write
     steps:
+      - name: Download deprecation notices
+        uses: actions/download-artifact@v4
+        continue-on-error: true # no notices: only the generic issue below
+        with:
+          name: notices
+          path: notices
+      - name: Open or update one issue per deprecation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          shopt -s nullglob
+          files=(notices/*.md)
+          [ ${#files[@]} -eq 0 ] && exit 0
+          gh label create deprecation --color D93F0B --description "A provider deprecates something TMC uses" --force
+          for f in "${files[@]}"; do
+            title=$(head -n 1 "$f")
+            body="$(tail -n +3 "$f")
+
+          Run: $RUN_URL"
+            existing=$(gh issue list --state open --label deprecation --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --body "Still deprecated in this week's spec: $RUN_URL"
+            else
+              gh issue create --title "$title" --label deprecation --label contract-tests --body "$body"
+            fi
+          done
       - name: Open or update the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
