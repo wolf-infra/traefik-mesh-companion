@@ -104,6 +104,14 @@ func (c *Coordinator) forget(monitorID int64) {
 	delete(c.queued, monitorID)
 }
 
+// forgetAll makes every monitor's next request go through again, so a resync re-checks
+// placements changed in Kuma meanwhile (e.g. by hand).
+func (c *Coordinator) forgetAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.queued)
+}
+
 // enqueue adds a request without blocking, unless the same one was already accepted. Every
 // sync cycle re-sends its requests, so one dropped while the queue is full is retried on the
 // next cycle.

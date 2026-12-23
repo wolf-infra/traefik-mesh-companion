@@ -251,6 +251,29 @@ func TestSyncState(t *testing.T) {
 		}
 	})
 
+	t.Run("puts back on resync a monitor moved by hand", func(t *testing.T) {
+		f := newFakeKuma()
+		c := connectedClient(t, f, baseConfig(), false)
+		app := []core.Service{enabled("app", "Host(`app.example.com`)", "mesh.kuma.pages", "home:Apps")}
+		if err := c.Process(app); err != nil {
+			t.Fatal(err)
+		}
+		drain(c)
+		id := c.tracked["https://app.example.comapp (app)"]
+		f.addPage("home", groupOf("Apps"), groupOf("Elsewhere", id)) // moved in the Kuma UI
+
+		if err := c.SyncState(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Process(app); err != nil {
+			t.Fatal(err)
+		}
+		drain(c)
+		if got, want := f.layout("home"), []string{"Apps: " + itoa(id), "Elsewhere:"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("layout = %v, want %v", got, want)
+		}
+	})
+
 	t.Run("failing to list monitors drops the connection", func(t *testing.T) {
 		f := newFakeKuma()
 		f.fail["GetMonitors"] = errInjected

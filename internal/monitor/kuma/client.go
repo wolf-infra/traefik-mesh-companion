@@ -159,6 +159,7 @@ func (c *Client) doSync() error {
 	if err := c.tagManager.SyncState(context.Background()); err != nil {
 		slog.Warn("Failed to sync tags", "error", err)
 	}
+	c.coordinator.forgetAll()
 
 	c.mu.Lock()
 	c.synced = true
