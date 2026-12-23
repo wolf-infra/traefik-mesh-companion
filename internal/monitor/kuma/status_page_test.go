@@ -337,8 +337,8 @@ func TestUnknownGroupsAreNeverWiped(t *testing.T) {
 		f.addPage("home", groupOf("Existing", 1))
 		f.fail["GetStatusPageGroups"] = errInjected
 		m := newPages(f, "home", "")
-		if _, err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil); err != nil {
-			t.Fatal(err)
+		if _, err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil); !errors.Is(err, errInjected) {
+			t.Errorf("ProcessStatusPages() = %v, want the read failure reported", err)
 		}
 		if f.countCalls("SaveStatusPage") != 0 {
 			t.Error("saved a page whose groups were unknown")
