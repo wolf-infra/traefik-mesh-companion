@@ -2,6 +2,7 @@ package netbird
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,11 @@ type Client struct {
 
 	httpClient *http.Client
 	zoneMap    map[string]string
+	// owned holds the IDs of the records this process created or adopted. NetBird records have
+	// no field that could carry an owner (only name, type, content and ttl) and zones only take
+	// A, AAAA and CNAME records, so ownership lives here and is rebuilt after a restart by
+	// adopting the records that exactly match what TMC wants.
+	owned map[string]bool
 
 	resync     time.Duration    // DNS_RESYNC_INTERVAL; 0 disables
 	now        func() time.Time // tests swap the clock
@@ -49,6 +55,7 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration
 		exec:        exec,
 		httpClient:  &http.Client{Timeout: 10 * time.Second},
 		zoneMap:     make(map[string]string),
+		owned:       make(map[string]bool),
 		resync:      resync,
 		now:         time.Now,
 	}
@@ -152,23 +159,35 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 
 	var errs []error
 	for host := range activeHosts {
-		correct, stale := false, ""
-		for _, rec := range currentRecords {
-			if rec.Name != host {
+		// A record of a type that cannot coexist with an A record is ours to fix (owned), ours to
+		// take over (unowned and already exactly right), or in the way (anything else).
+		var correct, stale, adopt, blocker *Record
+		for i := range currentRecords {
+			rec := &currentRecords[i]
+			if rec.Name != host || !provider.CanBecome(rec.Type, "A") {
 				continue
 			}
-			if rec.Type == "A" && rec.Content == targetIP {
-				correct = true
-				break
-			}
-			if stale == "" && provider.CanBecome(rec.Type, "A") {
-				stale = rec.ID
+			exact := rec.Type == "A" && rec.Content == targetIP
+			switch {
+			case c.owned[rec.ID] && exact:
+				correct = rec
+			case c.owned[rec.ID]:
+				stale = cmp.Or(stale, rec)
+			case exact:
+				adopt = cmp.Or(adopt, rec)
+			default:
+				blocker = cmp.Or(blocker, rec)
 			}
 		}
 		switch {
-		case correct:
-		case stale != "":
-			errs = append(errs, c.upsertRecord(http.MethodPut, stale, host, targetIP, zoneID))
+		case correct != nil:
+		case stale != nil:
+			errs = append(errs, c.upsertRecord(http.MethodPut, stale.ID, host, targetIP, zoneID))
+		case adopt != nil:
+			slog.Info("Adopting existing NetBird record", "host", host, "target", targetIP)
+			c.owned[adopt.ID] = true
+		case blocker != nil:
+			errs = append(errs, fmt.Errorf("%s: its %s record to %s was not created by this TMC, leaving it alone (delete it so TMC can create its own)", host, blocker.Type, blocker.Content))
 		default:
 			errs = append(errs, c.upsertRecord(http.MethodPost, "", host, targetIP, zoneID))
 		}
@@ -176,10 +195,8 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 
 	if cleanup {
 		for _, rec := range currentRecords {
-			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] {
-				if rec.Content == targetIP && rec.Type == "A" {
-					errs = append(errs, c.deleteRecord(rec.ID, rec.Name, zoneID))
-				}
+			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] && c.owned[rec.ID] {
+				errs = append(errs, c.deleteRecord(rec.ID, rec.Name, zoneID))
 			}
 		}
 	}
@@ -190,18 +207,28 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 // --- Helpers ---
 
 func (c *Client) upsertRecord(method, recordID, host, ip, zoneID string) error {
+	saved := Record{ID: recordID}
+	var out any = &saved // a create returns the new ID
 	action, path := "create NetBird record", "/dns/zones/"+zoneID+"/records"
 	if method == http.MethodPut {
-		action, path = "update NetBird record", path+"/"+recordID
+		action, path, out = "update NetBird record", path+"/"+recordID, nil
 	}
 	return c.exec.Run(action, func() error {
-		return c.call(method, path, &Record{Name: host, Type: "A", Content: ip, TTL: 300}, nil)
+		if err := c.call(method, path, &Record{Name: host, Type: "A", Content: ip, TTL: 300}, out); err != nil {
+			return err
+		}
+		c.owned[saved.ID] = true
+		return nil
 	}, "host", host, "target", ip)
 }
 
 func (c *Client) deleteRecord(recordID, host, zoneID string) error {
 	return c.exec.Run("delete NetBird record", func() error {
-		return c.call(http.MethodDelete, "/dns/zones/"+zoneID+"/records/"+recordID, nil, nil)
+		if err := c.call(http.MethodDelete, "/dns/zones/"+zoneID+"/records/"+recordID, nil, nil); err != nil {
+			return err
+		}
+		delete(c.owned, recordID)
+		return nil
 	}, "host", host)
 }
 
