@@ -146,6 +146,11 @@ func TestBuildProcessors(t *testing.T) {
 		{"Cloudflare selected but not configured is skipped", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "cloudflare"}
 		}, nil, false},
+		{"Cloudflare that cannot initialize is an error", func(*testing.T) map[string]string {
+			// A token that is not a valid header value fails locally, before any network call.
+			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "cloudflare",
+				"CLOUDFLARE_API_TOKEN": "bad\ntoken", "CLOUDFLARE_TARGET_DOMAIN": "tunnel.example.net"}
+		}, nil, true},
 		{"unknown external provider is skipped", func(*testing.T) map[string]string {
 			return map[string]string{"INTERNAL_PROVIDER": "none", "EXTERNAL_PROVIDER": "route53"}
 		}, nil, false},
