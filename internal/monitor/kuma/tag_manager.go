@@ -2,6 +2,8 @@ package kuma
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -92,8 +94,9 @@ func (m *TagManager) ensureTag(ctx context.Context, name, color string) (int64, 
 	return id, nil
 }
 
-// ProcessTags builds the tags, ensures they exist, and attaches them to the monitor
-func (m *TagManager) ProcessTags(ctx context.Context, monitorID int64, labels map[string]string) {
+// ProcessTags builds the tags, ensures they exist, and attaches them to the monitor. A tag that
+// fails does not stop the others; their errors are joined.
+func (m *TagManager) ProcessTags(ctx context.Context, monitorID int64, labels map[string]string) error {
 	desiredTags := m.buildTagDefs(labels)
 
 	// Ensure our map exists for this specific monitor
@@ -103,9 +106,14 @@ func (m *TagManager) ProcessTags(ctx context.Context, monitorID int64, labels ma
 	}
 	m.mu.Unlock()
 
+	var errs []error
 	for _, tDef := range desiredTags {
 		tagID, err := m.ensureTag(ctx, tDef.Name, tDef.Color)
-		if err != nil || tagID == 0 {
+		if err != nil {
+			errs = append(errs, fmt.Errorf("creating tag %q: %w", tDef.Name, err))
+			continue
+		}
+		if tagID == 0 {
 			continue
 		}
 
@@ -129,7 +137,7 @@ func (m *TagManager) ProcessTags(ctx context.Context, monitorID int64, labels ma
 				m.attachedCache[monitorID][tagID] = true
 				m.mu.Unlock()
 			} else {
-				slog.Warn("Failed to attach tag to monitor", "tag", tDef.Name, "monitor_id", monitorID, "error", err)
+				errs = append(errs, fmt.Errorf("attaching tag %q to monitor %d: %w", tDef.Name, monitorID, err))
 			}
 		} else {
 			// Success! Cache it so we never send this exact request again
@@ -138,6 +146,7 @@ func (m *TagManager) ProcessTags(ctx context.Context, monitorID int64, labels ma
 			m.mu.Unlock()
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // buildTagDefs parses default tags, container labels, and color overrides

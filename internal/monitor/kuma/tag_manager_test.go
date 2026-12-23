@@ -209,7 +209,9 @@ func TestProcessTags(t *testing.T) {
 		m := NewTagManager(f, cfg)
 		_, _ = m.ensureTag(context.Background(), "roma", "#000")
 		f.failAttach[m.tagsCache["roma"]] = errInjected
-		m.ProcessTags(context.Background(), 1, nil)
+		if err := m.ProcessTags(context.Background(), 1, nil); !errors.Is(err, errInjected) {
+			t.Errorf("ProcessTags() = %v, want %v", err, errInjected)
+		}
 		delete(f.failAttach, m.tagsCache["roma"])
 		m.ProcessTags(context.Background(), 1, nil)
 		if got := len(f.monitorTags[1]); got != 1 {
@@ -217,11 +219,13 @@ func TestProcessTags(t *testing.T) {
 		}
 	})
 
-	t.Run("a tag that cannot be created is skipped", func(t *testing.T) {
+	t.Run("a tag that cannot be created is skipped and reported", func(t *testing.T) {
 		f := newFakeKuma()
 		f.fail["CreateTag"] = errInjected
 		m := NewTagManager(f, cfg)
-		m.ProcessTags(context.Background(), 1, labels)
+		if err := m.ProcessTags(context.Background(), 1, labels); !errors.Is(err, errInjected) {
+			t.Errorf("ProcessTags() = %v, want %v", err, errInjected)
+		}
 		if f.countCalls("AddMonitorTag") != 0 {
 			t.Error("nothing should be attached")
 		}

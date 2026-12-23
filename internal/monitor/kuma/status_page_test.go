@@ -2,6 +2,7 @@ package kuma
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -298,7 +299,9 @@ func TestProcessStatusPages(t *testing.T) {
 		f := newFakeKuma()
 		f.fail["AddStatusPage"] = errInjected
 		m := newPages(f, "none", "")
-		m.ProcessStatusPages(context.Background(), 5, "mon", nil, map[string]string{"mesh.kuma.pages": "ops"})
+		if err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, map[string]string{"mesh.kuma.pages": "ops"}); !errors.Is(err, errInjected) {
+			t.Errorf("ProcessStatusPages() = %v, want %v", err, errInjected)
+		}
 		if f.countCalls("SaveStatusPage") != 0 {
 			t.Error("nothing should be saved")
 		}
@@ -310,7 +313,9 @@ func TestProcessStatusPages(t *testing.T) {
 		m := newPages(f, "home", "")
 		_ = m.SyncState(context.Background())
 		f.fail["SaveStatusPage"] = errInjected
-		m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil)
+		if err := m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil); !errors.Is(err, errInjected) {
+			t.Errorf("ProcessStatusPages() = %v, want %v", err, errInjected)
+		}
 		delete(f.fail, "SaveStatusPage")
 		m.ProcessStatusPages(context.Background(), 5, "mon", nil, nil)
 		if got, want := f.layout("home"), []string{"Services: 1 5"}; !reflect.DeepEqual(got, want) {

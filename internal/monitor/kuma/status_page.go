@@ -2,6 +2,7 @@ package kuma
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -23,20 +24,23 @@ func NewStatusPageManager(client kumaAPI, cfg *Config) *StatusPageManager {
 	return &StatusPageManager{client: client, cfg: cfg}
 }
 
-// ProcessStatusPages handles the "Clean URL" logic and monitor attachment
-func (m *StatusPageManager) ProcessStatusPages(ctx context.Context, monitorID int64, monitorName string, svcHosts []string, labels map[string]string) {
+// ProcessStatusPages handles the "Clean URL" logic and monitor attachment. A page that fails
+// does not stop the others; their errors are joined.
+func (m *StatusPageManager) ProcessStatusPages(ctx context.Context, monitorID int64, monitorName string, svcHosts []string, labels map[string]string) error {
 	if strings.ToLower(labels["mesh.kuma.hide_status"]) == "true" {
-		return
+		return nil
 	}
 
+	var errs []error
 	for pageSlug, targetGroupName := range m.getPagesFromLabels(labels) {
 		err := m.updatePage(ctx, pageSlug, func(page *statuspage.StatusPage) bool {
 			return attachToGroup(page, monitorID, targetGroupName)
 		})
 		if err != nil {
-			slog.Error("Failed to update status page layout", "page", pageSlug, "error", err)
+			errs = append(errs, fmt.Errorf("updating status page %q layout: %w", pageSlug, err))
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // SyncState enforces the global status page's domain mapping

@@ -58,7 +58,9 @@ func (c *Coordinator) local() bool {
 func (c *Coordinator) processQueue() {
 	for payload := range c.attachQueue {
 		slog.Debug("Coordinator processing queued attach request", "monitor", payload.MonitorName)
-		c.statusManager.ProcessStatusPages(context.Background(), payload.MonitorID, payload.MonitorName, payload.Hosts, payload.Labels)
+		if err := c.statusManager.ProcessStatusPages(context.Background(), payload.MonitorID, payload.MonitorName, payload.Hosts, payload.Labels); err != nil {
+			slog.Error("Failed to update status pages", "monitor", payload.MonitorName, "error", err)
+		}
 		time.Sleep(c.settle)
 	}
 }

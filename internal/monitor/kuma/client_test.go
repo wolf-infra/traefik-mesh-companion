@@ -422,6 +422,22 @@ func TestProcess(t *testing.T) {
 		}
 	})
 
+	t.Run("a failed tag is reported, the monitor is still placed", func(t *testing.T) {
+		f := newFakeKuma()
+		f.fail["CreateTag"] = errInjected
+		cfg := baseConfig()
+		cfg.DefaultTags = []string{"roma"}
+		cfg.GlobalStatusPageSlug = "home"
+		c := connectedClient(t, f, cfg, false)
+		if err := c.Process([]core.Service{web}); !errors.Is(err, errInjected) {
+			t.Errorf("Process() = %v, want %v", err, errInjected)
+		}
+		drain(c)
+		if got := f.layout("home"); len(got) != 1 {
+			t.Errorf("layout = %v, want the monitor placed", got)
+		}
+	})
+
 	t.Run("status_page_binding maps the router host to the page", func(t *testing.T) {
 		f := newFakeKuma()
 		c := connectedClient(t, f, baseConfig(), false)
@@ -439,13 +455,13 @@ func TestProcess(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed binding does not stop monitoring", func(t *testing.T) {
+	t.Run("a failed binding is reported but does not stop monitoring", func(t *testing.T) {
 		f := newFakeKuma()
 		f.fail["AddStatusPage"] = errInjected
 		c := connectedClient(t, f, baseConfig(), false)
 		bound := enabled("s", "Host(`s.example.com`)", "mesh.kuma.status_page_binding", "public")
-		if err := c.Process([]core.Service{bound}); err != nil {
-			t.Fatal(err)
+		if err := c.Process([]core.Service{bound}); !errors.Is(err, errInjected) {
+			t.Errorf("Process() = %v, want %v", err, errInjected)
 		}
 		if len(f.monitorNames()) != 1 {
 			t.Errorf("monitors = %v", f.monitorNames())

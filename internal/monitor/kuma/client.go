@@ -173,7 +173,7 @@ func (c *Client) Process(services []core.Service) error {
 			if bindingSlug := getMeshLabel(svc, router.Name, "status_page_binding"); bindingSlug != "" && len(router.Hosts) > 0 {
 				domain := router.Hosts[0]
 				if err := c.statusManager.BindDomain(ctx, bindingSlug, domain); err != nil {
-					slog.Warn("Failed to bind domain", "slug", bindingSlug, "domain", domain, "error", err)
+					errs = append(errs, fmt.Errorf("binding %s to status page %q: %w", domain, bindingSlug, err))
 				}
 			}
 
@@ -210,7 +210,9 @@ func (c *Client) Process(services []core.Service) error {
 			}
 
 			if monitorID != 0 { // 0 in dry run: nothing to tag or attach
-				c.tagManager.ProcessTags(ctx, monitorID, svc.Labels)
+				if err := c.tagManager.ProcessTags(ctx, monitorID, svc.Labels); err != nil {
+					errs = append(errs, err)
+				}
 				c.coordinator.RequestAttach(AttachPayload{
 					MonitorID:   monitorID,
 					MonitorName: httpMonitor.Name,
