@@ -657,3 +657,80 @@ func TestProcessCleanupDisabledNeverDeletes(t *testing.T) {
 		t.Errorf("endpoints = %v, want both kept", got)
 	}
 }
+
+// stored returns what the bridge holds for group/name.
+func (f *fakeBridge) stored(group, name string) GatusEndpoint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.endpoints[endpointKey{group, name}]
+}
+
+// The README documents body, insecure and ui.description, so each must reach the bridge and a
+// label-only change must replace the endpoint. The fake drops them like gatus-api-bridge does
+// (its Endpoint struct has no body/client/ui), so these fail until the bridge stores them and
+// sameEndpoint compares them.
+func TestUnstoredFieldsReachTheBridge(t *testing.T) {
+	cases := []struct {
+		label, value string
+		check        func(GatusEndpoint) bool
+	}{
+		{"mesh.gatus.body", "ping", func(e GatusEndpoint) bool { return e.Body == "ping" }},
+		{"mesh.gatus.insecure", "true", func(e GatusEndpoint) bool { return e.Client != nil && e.Client.Insecure }},
+		{"mesh.gatus.ui.description", "Web", func(e GatusEndpoint) bool { return e.UI != nil && e.UI.Description == "Web" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			f, srv := newFakeBridge(t)
+			c := newTestClient(srv, true, false)
+			if err := c.Process([]core.Service{web}); err != nil {
+				t.Fatal(err)
+			}
+			f.takeCalls()
+
+			changed := svc("web", map[string]string{
+				"traefik.http.routers.web.rule": "Host(`web.example.com`)",
+				tc.label:                        tc.value,
+			})
+			if err := c.Process([]core.Service{changed}); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"DELETE Infrastructure/web-web", "POST Infrastructure/web-web"}
+			if got := f.takeCalls(); !reflect.DeepEqual(got, want) {
+				t.Errorf("label-only change: calls = %v, want %v", got, want)
+			}
+			if got := f.stored("Infrastructure", "web-web"); !tc.check(got) {
+				t.Errorf("bridge stored %+v, want %s=%q applied", got, tc.label, tc.value)
+			}
+		})
+	}
+}
+
+// An unchanged endpoint carrying those labels must not be replaced on later syncs, including
+// after a restart that reloads state from the bridge.
+func TestUnstoredFieldsDoNotChurn(t *testing.T) {
+	labelled := svc("web", map[string]string{
+		"traefik.http.routers.web.rule": "Host(`web.example.com`)",
+		"mesh.gatus.body":               "ping",
+		"mesh.gatus.insecure":           "true",
+		"mesh.gatus.ui.description":     "Web",
+	})
+	f, srv := newFakeBridge(t)
+	if err := newTestClient(srv, true, false).Process([]core.Service{labelled}); err != nil {
+		t.Fatal(err)
+	}
+	f.takeCalls()
+
+	restarted := newTestClient(srv, true, false)
+	for i := range 3 {
+		if err := restarted.Process([]core.Service{labelled}); err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		if i == 0 {
+			want = []string{"GET"}
+		}
+		if got := f.takeCalls(); !reflect.DeepEqual(got, want) {
+			t.Errorf("sync %d: calls = %v, want %v", i, got, want)
+		}
+	}
+}
