@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -105,6 +106,30 @@ func TestKumaInvalidBooleanLabelWarns(t *testing.T) {
 			t.Errorf("no warning naming hide_status, logs: %q", out)
 		}
 	})
+}
+
+// pages, group, tags and hide_status follow the router > service hierarchy like every other label.
+func TestStatusLabelsFollowHierarchy(t *testing.T) {
+	svc := core.Service{Labels: map[string]string{
+		"mesh.kuma.pages":                   "public",
+		"mesh.routers.web.kuma.pages":       "lab:Apps",
+		"mesh.group":                        "Databases",
+		"mesh.kuma.tags":                    "prod",
+		"mesh.routers.web.kuma.hide_status": "1",
+		"traefik.http.routers.web.rule":     "Host(`x`)",
+	}}
+	want := map[string]string{
+		"mesh.kuma.pages":       "lab:Apps",
+		"mesh.kuma.group":       "Databases",
+		"mesh.kuma.tags":        "prod",
+		"mesh.kuma.hide_status": "true",
+	}
+	if got := statusLabels(svc, "web"); !reflect.DeepEqual(got, want) {
+		t.Errorf("web: %v, want %v", got, want)
+	}
+	if got := statusLabels(svc, "default")["mesh.kuma.pages"]; got != "public" {
+		t.Errorf("default router pages = %q, want the service label", got)
+	}
 }
 
 // Invalid numeric labels keep the default (negatives included) and log a warning.

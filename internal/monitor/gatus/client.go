@@ -167,10 +167,14 @@ func (c *Client) Process(services []core.Service) error {
 	return errors.Join(errs...)
 }
 
-// enabled applies mesh.gatus.enable (router, then service scope), else GATUS_AUTO_ENABLE.
+// enabled applies mesh.gatus.enable (router, then service scope), else managed=false opts out,
+// else GATUS_AUTO_ENABLE. Like Kuma, managed=true opts nothing in.
 func (c *Client) enabled(svc core.Service, router core.Router) bool {
-	if val := lookup(svc, router, "enable"); val != "" {
-		return strings.ToLower(val) == "true"
+	if enabled, ok := svc.Bool(labelRouter(router), "gatus.enable"); ok {
+		return enabled
+	}
+	if managed, ok := svc.Bool(labelRouter(router), "managed"); ok && !managed {
+		return false
 	}
 	return c.cfg.AutoEnable
 }
@@ -178,11 +182,15 @@ func (c *Client) enabled(svc core.Service, router core.Router) bool {
 // lookup reads a gatus label with the usual hierarchy: mesh.routers.<r>.gatus.<key>, then
 // traefik.http.routers.<r>.mesh.gatus.<key>, then mesh.gatus.<key>.
 func lookup(svc core.Service, router core.Router, key string) string {
-	r := router.Name
-	if r == "default" {
-		r = ""
+	return svc.Lookup(labelRouter(router), "gatus."+key)
+}
+
+// labelRouter maps the synthetic "default" router (router-less services) to service scope.
+func labelRouter(router core.Router) string {
+	if router.Name == "default" {
+		return ""
 	}
-	return svc.Lookup(r, "gatus."+key)
+	return router.Name
 }
 
 // sameEndpoint compares the fields the bridge stores and returns. Body, Client and UI are not
@@ -247,7 +255,7 @@ func (c *Client) buildPayload(svc core.Service, router core.Router) GatusEndpoin
 		}
 	}
 
-	if strings.ToLower(label("insecure")) == "true" {
+	if insecure, _ := svc.Bool(labelRouter(router), "gatus.insecure"); insecure {
 		payload.Client = &GatusClient{Insecure: true}
 	}
 

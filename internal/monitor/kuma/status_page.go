@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/breml/go-uptime-kuma-client/statuspage"
+	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 )
 
 type StatusPageManager struct {
@@ -27,8 +28,16 @@ func NewStatusPageManager(client kumaAPI, cfg *Config) *StatusPageManager {
 // ProcessStatusPages handles the "Clean URL" logic and monitor attachment, and reports whether
 // it saved a change. A page that fails does not stop the others; their errors are joined.
 func (m *StatusPageManager) ProcessStatusPages(ctx context.Context, monitorID int64, monitorName string, svcHosts []string, labels map[string]string) (bool, error) {
-	if strings.ToLower(labels["mesh.kuma.hide_status"]) == "true" {
-		return false, nil
+	// Clients send this resolved ("true"/"false"); a 1.x client sends its raw service label.
+	if raw := labels["mesh.kuma.hide_status"]; raw != "" {
+		hidden, err := config.ParseBool(raw)
+		if err != nil {
+			slog.Warn("Ignoring label: not a boolean (expected true/false, 1/0 or t/f)",
+				"monitor", monitorName, "label", "mesh.kuma.hide_status", "value", raw)
+		}
+		if hidden {
+			return false, nil
+		}
 	}
 
 	changed := false

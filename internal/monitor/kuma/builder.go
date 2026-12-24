@@ -2,6 +2,7 @@ package kuma
 
 import (
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,27 +56,16 @@ func buildHTTPMonitor(cfg *Config, svc core.Service, router core.Router, resolve
 	if val := getMeshLabel(svc, router.Name, "basic_auth_pass"); val != "" {
 		mon.BasicAuthPass = val
 	}
-	if val := getMeshLabel(svc, router.Name, "ignore_tls"); val != "" {
-		mon.IgnoreTLS = strings.ToLower(val) == "true"
+	if val, ok := getMeshBool(svc, router.Name, "ignore_tls"); ok {
+		mon.IgnoreTLS = val
 	}
-	if val := getMeshLabel(svc, router.Name, "upside_down"); val != "" {
-		mon.UpsideDown = strings.ToLower(val) == "true"
+	if val, ok := getMeshBool(svc, router.Name, "upside_down"); ok {
+		mon.UpsideDown = val
 	}
-	if val := getMeshLabel(svc, router.Name, "interval"); val != "" {
-		if i, err := strconv.ParseInt(val, 10, 64); err == nil {
-			mon.Interval = i
-		}
-	}
-	if val := getMeshLabel(svc, router.Name, "retry_interval"); val != "" {
-		if i, err := strconv.ParseInt(val, 10, 64); err == nil {
-			mon.RetryInterval = i
-		}
-	}
-	if val := getMeshLabel(svc, router.Name, "max_retries"); val != "" {
-		if i, err := strconv.ParseInt(val, 10, 64); err == nil {
-			mon.MaxRetries = i
-		}
-	}
+	// Uptime Kuma 2.x rejects intervals under 1 second (see monitor.Base in go-uptime-kuma-client).
+	setInt(&mon.Interval, svc, router.Name, "interval", 1)
+	setInt(&mon.RetryInterval, svc, router.Name, "retry_interval", 1)
+	setInt(&mon.MaxRetries, svc, router.Name, "max_retries", 0)
 	if val := getMeshLabel(svc, router.Name, "accepted_status_codes"); val != "" {
 		var codes []string
 		for _, code := range strings.Split(val, ",") {
@@ -89,6 +79,22 @@ func buildHTTPMonitor(cfg *Config, svc core.Service, router core.Router, resolve
 	}
 
 	return mon
+}
+
+// setInt applies a whole-number label of at least minimum to dst. Anything else keeps the
+// default in dst and is logged.
+func setInt(dst *int64, svc core.Service, routerName, key string, minimum int64) {
+	val := getMeshLabel(svc, routerName, key)
+	if val == "" {
+		return
+	}
+	i, err := strconv.ParseInt(val, 10, 64)
+	if err != nil || i < minimum {
+		slog.Warn(fmt.Sprintf("Ignoring label: expected a whole number of at least %d, keeping the default", minimum),
+			"service", svc.Name, "router", routerName, "label", key, "value", val, "default", *dst)
+		return
+	}
+	*dst = i
 }
 
 // formatTitleFromSlug formats slugs like "status-page" to "Status Page"
