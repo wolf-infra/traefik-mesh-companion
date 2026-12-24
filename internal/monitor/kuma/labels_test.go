@@ -59,14 +59,14 @@ func TestIsEnabled(t *testing.T) {
 	}{
 		{"Explicitly Enabled via Kuma", map[string]string{"mesh.kuma.enable": "true"}, false, true},
 		{"Explicitly Disabled via Kuma", map[string]string{"mesh.kuma.enable": "false"}, true, false},
-		{"Fallback to Managed True", map[string]string{"mesh.managed": "true"}, false, true},
+		{"Managed True does not opt in", map[string]string{"mesh.managed": "true"}, false, false},
 		{"Fallback to Managed False", map[string]string{"mesh.managed": "false"}, true, false},
 		{"Case Insensitive True", map[string]string{"mesh.kuma.enable": "TRUE"}, false, true},
 		{"No Labels, AutoEnable True", map[string]string{}, true, true},
 		{"No Labels, AutoEnable False", map[string]string{}, false, false},
 		{"Enable beats managed", map[string]string{"mesh.kuma.enable": "true", "mesh.managed": "false"}, false, true},
 		{"Router-level disable beats service enable", map[string]string{"mesh.kuma.enable": "true", "mesh.routers.frontend.kuma.enable": "false"}, true, false},
-		{"Unrecognised value disables", map[string]string{"mesh.kuma.enable": "yes"}, true, false},
+		{"Unrecognised value falls back to auto-enable", map[string]string{"mesh.kuma.enable": "yes"}, true, true},
 	}
 
 	for _, tt := range tests {

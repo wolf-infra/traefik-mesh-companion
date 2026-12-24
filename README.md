@@ -345,6 +345,8 @@ Keep TMC's labels out of the `traefik.*` namespace, which Traefik validates. Eac
 
 Here `<key>` is `kuma.<property>`, `gatus.<property>`, or a DNS key such as `dns.external`. Uptime Kuma also accepts its properties without the `kuma.` prefix (`mesh.url`, `mesh.routers.api.interval`); at each level the `kuma.` form wins. Gatus only reads `gatus.<property>`.
 
+Boolean labels take `true`/`false`, `1`/`0` or `t`/`f`, in any case, like boolean settings. A value TMC cannot read (e.g. `yes`), or a Kuma number that is not a whole number in range, is logged as a warning naming the service, router and label, and the label is ignored: the default applies.
+
 ```yaml
       # Traefik router
       traefik.http.routers.api.rule: "Host(`api.example.com`)"
@@ -354,17 +356,17 @@ Here `<key>` is `kuma.<property>`, `gatus.<property>`, or a DNS key such as `dns
       mesh.routers.api.kuma.url: "/health"
       mesh.routers.api.kuma.accepted_status_codes: "200, 401"
 
-      # For every router of this container (pages, group, tags and hide_status only work here)
+      # For every router of this container
       mesh.kuma.tags: "backend, prod"
 ```
 
 ### Uptime Kuma labels
 
-Values are read when the monitor is created (see [create-only](#uptime-kuma)). `pages`, `group`, `tags` and `hide_status` are only read at service level (`mesh.kuma.<property>`); the others follow the hierarchy.
+Values are read when the monitor is created (see [create-only](#uptime-kuma)), except `pages`, `group`, `tags` and `hide_status`, which are re-applied on every sync. Routers sharing one monitor (same URL and name) should agree on those four; otherwise the last router read wins.
 
 | Property | Example | Description |
 | :--- | :--- | :--- |
-| `enable` | `true` | Enable or disable the monitor (overrides `KUMA_AUTO_ENABLE`). Only `true` enables. |
+| `enable` | `true` | Enable or disable the monitor (overrides `managed` and `KUMA_AUTO_ENABLE`). |
 | `name` | `Auth API` | Monitor name. Default: `<service> (<router>)`, e.g. `whoami (whoami)`. |
 | `description` | `Login service` | Monitor description. |
 | `url` | `/health` or `http://x` | Starting with `/`: appended to the detected `https://<host><path>`. Anything else replaces the URL. |
@@ -375,9 +377,9 @@ Values are read when the monitor is created (see [create-only](#uptime-kuma)). `
 | `basic_auth_pass` | `secret` | HTTP basic auth password (visible to anyone who can read the labels). |
 | `ignore_tls` | `true` | Ignore TLS certificate errors. |
 | `upside_down` | `true` | Report up when the check fails. |
-| `interval` | `30` | Check interval in seconds (whole number). |
-| `retry_interval` | `30` | Seconds between retries. |
-| `max_retries` | `5` | Retries before the monitor is marked down. |
+| `interval` | `30` | Check interval in seconds (whole number, at least 1). |
+| `retry_interval` | `30` | Seconds between retries (whole number, at least 1). |
+| `max_retries` | `5` | Retries before the monitor is marked down (whole number, at least 0). |
 | `accepted_status_codes` | `200, 302` | Comma-separated accepted status codes or ranges (`200-299`). |
 | `pages` | `public:Websites, lab` | Comma-separated status page slugs to add the monitor to (created if missing), optionally `slug:Group Name`. |
 | `group` | `Databases` | Status page group used when `pages` names none. Default: `Services`. |
@@ -391,14 +393,14 @@ The same idea under different keys (`mesh.kuma.<property>` vs `mesh.gatus.<prope
 
 | Setting | Uptime Kuma | Gatus |
 | :--- | :--- | :--- |
-| Turn on/off | `enable` (`true`/`false`; default `KUMA_AUTO_ENABLE`); without `enable`, `managed=false` also disables it | `enable` (`true`/`false`; default `GATUS_AUTO_ENABLE`) |
+| Turn on/off | `enable` (`true`/`false`); without it, `managed=false` disables, else `KUMA_AUTO_ENABLE` | `enable` (`true`/`false`); without it, `managed=false` disables, else `GATUS_AUTO_ENABLE` |
 | Name | `name` (default `<service> (<router>)`) | `name` (default `<service>-<router>`) |
 | URL | `url` (same rules) | `url` (same rules) |
 | Method, body | `method`, `body` | `method`, `body` |
 | Interval | `interval` in seconds: `30` | `interval` as a duration: `30s` |
 | Headers | `headers` as JSON: `{"X-Key":"val"}` | `headers` as `Name: value, Name2: value2` |
 | Skip TLS checks | `ignore_tls: "true"` | `insecure: "true"` |
-| Group | `group`: status page group (service level only, default `Services`) | `group`: endpoint group (default `Infrastructure`) |
+| Group | `group`: status page group (default `Services`) | `group`: endpoint group (default `Infrastructure`) |
 | Description | `description` | `ui.description` |
 | Success criteria | `accepted_status_codes` | `conditions` (comma-separated, default `[STATUS] == 200, [RESPONSE_TIME] < 500`) |
 | Kuma only | `pages`, `tags`, `hide_status`, `status_page_binding`, `basic_auth_user`, `basic_auth_pass`, `upside_down`, `retry_interval`, `max_retries` | |
@@ -408,7 +410,7 @@ The same idea under different keys (`mesh.kuma.<property>` vs `mesh.gatus.<prope
 
 These follow the hierarchy (`mesh.routers.<router>.<key>` beats `mesh.<key>`) for both DNS pipelines:
 
-* `managed=false`: ignore this router for DNS: its records are never created, changed or cleaned up. It also gets no Uptime Kuma monitor; Gatus ignores this label (use `gatus.enable=false`).
+* `managed=false`: ignore this router for DNS: its records are never created, changed or cleaned up. It also gets no Uptime Kuma monitor or Gatus endpoint, unless `kuma.enable=true` or `gatus.enable=true` says otherwise. `managed=true` changes nothing.
 * `dns.internal`: `true`/`false` forces the router into or out of the internal pipeline, whatever the filter says.
 * `dns.external`: the same for the external pipeline.
 
@@ -443,6 +445,9 @@ Upgrade in dry run first (`DRY_RUN=true`), check the log, then turn it off.
 * **Gatus:** endpoints TMC creates carry an `X-Managed-By: <GATUS_OWNER>` header, and TMC only replaces or deletes those. 1.x deleted every endpoint on the bridge that it did not discover, including ones added by hand, and never applied label changes; 2.0 replaces changed endpoints and deletes stale ones only with `GATUS_CLEANUP=true` (the default). A 1.x endpoint is adopted if it has the exact name and group 2.0 would use; others are left alone and must be deleted by hand.
 * **Dry run writes nothing to Uptime Kuma:** 1.x dry run skipped only monitor creation and still wrote status pages, their custom domains, and the tags and status-page placement of existing monitors. 2.0 logs these as `[DRY RUN] Would ...` instead, a coordinator client in dry run does not send its requests to the server, and `KUMA_AUTOSETUP` does not set up a fresh Kuma until dry run is off.
 * **`traefik.enable`** is read like Traefik reads it (`true`, `True`, `1`, ...); 1.x accepted only `true`.
+* **`managed` labels:** `managed=false` now also removes the router from Gatus: no endpoint is created, and with `GATUS_CLEANUP=true` an existing one TMC owns is deleted (add `gatus.enable=true` to keep it). `managed=true` no longer turns on an Uptime Kuma monitor when `KUMA_AUTO_ENABLE=false`; use `kuma.enable=true`.
+* **Boolean labels** (`enable`, `ignore_tls`, `upside_down`, `hide_status`, `insecure`, `managed`, `dns.internal`, `dns.external`) accept `1`/`0` and `t`/`f` like settings; 1.x treated `1` as false or ignored it. A value TMC cannot read (e.g. `yes`) is now logged and ignored, so the default applies: 1.x turned `kuma.enable=yes` into "off" even with `KUMA_AUTO_ENABLE=true`. Kuma `interval`, `retry_interval` and `max_retries` labels that are not whole numbers in range are logged and keep the default; 1.x passed negative numbers to Kuma.
+* **Kuma `pages`, `group`, `tags` and `hide_status`** follow the label hierarchy like the other labels; 1.x only read them at service level (`mesh.kuma.<property>`).
 
 **Rolling back to 1.2.1** works without cleanup: 1.x ignores Cloudflare comments and Gatus owner headers. Remember that with `INTERNAL_PROVIDER` unset, 1.x manages NetBird again (with its `traefik` substring filter), and that 1.x cleanup deletes any record pointing at its target and any Gatus endpoint it does not discover, not only those 2.0 owned.
 

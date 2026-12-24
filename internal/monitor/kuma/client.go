@@ -275,14 +275,15 @@ func (c *Client) Process(services []core.Service) error {
 			}
 
 			if monitorID != 0 { // 0 in dry run: nothing to tag or attach
-				if err := c.tagManager.ProcessTags(ctx, monitorID, svc.Labels); err != nil {
+				labels := statusLabels(svc, router.Name)
+				if err := c.tagManager.ProcessTags(ctx, monitorID, labels); err != nil {
 					errs = append(errs, err)
 				}
 				c.coordinator.RequestAttach(AttachPayload{
 					MonitorID:   monitorID,
 					MonitorName: httpMonitor.Name,
 					Hosts:       svc.Hosts,
-					Labels:      svc.Labels,
+					Labels:      labels,
 				})
 			}
 		}

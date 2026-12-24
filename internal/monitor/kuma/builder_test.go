@@ -100,10 +100,10 @@ func TestBuildHTTPMonitorTable(t *testing.T) {
 				t.Errorf("ignoreTLS=%v upsideDown=%v", m.IgnoreTLS, m.UpsideDown)
 			}
 		}},
-		{"anything but true is false", map[string]string{
+		{"booleans parse like settings, unreadable ones keep the default", map[string]string{
 			"mesh.kuma.ignore_tls": "yes", "mesh.kuma.upside_down": "1",
 		}, func(t *testing.T, m *monitor.HTTP) {
-			if m.IgnoreTLS || m.UpsideDown {
+			if m.IgnoreTLS || !m.UpsideDown {
 				t.Errorf("ignoreTLS=%v upsideDown=%v", m.IgnoreTLS, m.UpsideDown)
 			}
 		}},

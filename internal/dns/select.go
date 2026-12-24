@@ -25,7 +25,7 @@ func SelectHosts(services []core.Service, p config.Pipeline, scope string) (acti
 				hosts = svc.Hosts
 			}
 			bucket := active
-			if strings.ToLower(svc.Lookup(r.Name, "managed")) == "false" {
+			if managed, ok := svc.Bool(r.Name, "managed"); ok && !managed {
 				bucket = ignored
 			}
 			for _, h := range hosts {
@@ -41,11 +41,8 @@ func SelectHosts(services []core.Service, p config.Pipeline, scope string) (acti
 
 // selected applies, in order: the mesh.dns.<scope> override, then the pipeline filter.
 func selected(svc core.Service, r core.Router, p config.Pipeline, scope string) bool {
-	switch strings.ToLower(svc.Lookup(r.Name, "dns."+scope)) {
-	case "true":
-		return true
-	case "false":
-		return false
+	if forced, ok := svc.Bool(r.Name, "dns."+scope); ok {
+		return forced
 	}
 	if p.FilterLabel == "" || p.FilterValue == "" {
 		return true
