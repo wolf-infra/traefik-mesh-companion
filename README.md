@@ -99,7 +99,7 @@ services:
 
 `whoami.example.com` gets a NetBird `A` record (it has the `internal` entrypoint, and NetBird has a DNS zone `example.com`), a Cloudflare `CNAME` to the tunnel (it has `websecure`), and a Kuma monitor on `https://whoami.example.com`.
 
-Dry run only skips writes: TMC still reads zones, records and monitors from every provider, so the tokens, URLs and passwords must be real. A DNS provider it cannot reach stops startup; a monitoring provider is retried every sync. With Uptime Kuma, dry run skips monitor creation only: status pages, their custom domains, and tags and status-page placement of monitors that already exist are still written, and `KUMA_AUTOSETUP` still sets up a fresh Kuma.
+Dry run only skips writes: TMC still reads zones, records and monitors from every provider, so the tokens, URLs and passwords must be real. A DNS provider it cannot reach stops startup; a monitoring provider is retried every sync.
 
 **Expected output** (`docker logs traefik-mesh-companion`; timestamps removed, values from the example above), with NetBird and Kuma enabled:
 
@@ -162,7 +162,7 @@ To change providers, edit the Deployment's `env` block:
 | Gatus | `MONITOR_PROVIDER: gatus` instead of `kuma` (add `GATUS_AUTO_ENABLE: "true"` to monitor everything). | `GATUS_BRIDGE_URL`, optional `GATUS_API_KEY` |
 | NetBird (off) | Uncomment `INTERNAL_PROVIDER: netbird` and `NETBIRD_TARGET_IP`, and set the IP NetBird peers use to reach Traefik. | `NETBIRD_API_TOKEN` |
 
-With every provider set to `none`, TMC exits with `Nothing to do` and the pod restarts in a loop; a provider without its Secret keys also stops it at startup, naming the missing variables. `KUMA_AUTOSETUP: "true"` creates Kuma's first user from `KUMA_USERNAME`/`KUMA_PASSWORD` when Kuma has never been set up, and does nothing otherwise. Once the logs show the `[DRY RUN] Would create ...` lines you expect, set `DRY_RUN: "false"`, and `EXTERNAL_CLEANUP: "true"` if records of deleted objects should go too.
+With every provider set to `none`, TMC exits with `Nothing to do` and the pod restarts in a loop; a provider without its Secret keys also stops it at startup, naming the missing variables. `KUMA_AUTOSETUP: "true"` creates Kuma's first user from `KUMA_USERNAME`/`KUMA_PASSWORD` when Kuma has never been set up, and does nothing otherwise; in dry run it only logs that it would. Once the logs show the `[DRY RUN] Would create ...` lines you expect, set `DRY_RUN: "false"`, and `EXTERNAL_CLEANUP: "true"` if records of deleted objects should go too.
 
 The manifest ([`deploy/kubernetes/traefik-mesh-companion.yaml`](deploy/kubernetes/traefik-mesh-companion.yaml)) runs one replica as non-root with a read-only root filesystem, in a `restricted` Pod Security namespace. Its RBAC is read-only and limited to what it discovers:
 
@@ -224,7 +224,7 @@ Boolean settings take `true`/`false` (also `1`/`0`, `t`/`f`), in any case. TMC r
 | `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
 | `CLEANUP_FORCE` | `false` | If true, large deletions skip the 10-minute hold and go through at once (the grace period still applies). For an intentional wipe; see [Cleanup safety](#cleanup-safety). |
 | `DNS_OWNER` | `traefik-mesh-companion` | Marks the DNS records this instance manages; it only updates and deletes its own (see [DNS Providers](#dns-providers)). Instances sharing a zone or a target (several Docker hosts behind one public IP, one tunnel) must each set a distinct value (e.g., `roma`, `firenze`). Keep it short: Cloudflare comments are limited to 100 characters on the Free plan. |
-| `DRY_RUN` | `false` | If true, logs the records and monitors it would create, change or delete instead of doing it. Providers are still read, so credentials must be valid (Kuma exceptions: see [Quick Start](#quick-start-docker-compose)). The one exception to strict parsing: a value that is not a boolean (e.g. `yes`) means dry run, with a warning. |
+| `DRY_RUN` | `false` | If true, logs the records and monitors it would create, change or delete instead of doing it. Nothing is written to any provider, but providers are still read, so credentials must be valid. The one exception to strict parsing: a value that is not a boolean (e.g. `yes`) means dry run, with a warning. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `none` | Provider for the internal network (e.g., `netbird`). |
@@ -441,6 +441,7 @@ Upgrade in dry run first (`DRY_RUN=true`), check the log, then turn it off.
 * **Cleanup is delayed:** with `*_CLEANUP=true`, a record is deleted only once its router has been missing for 2 syncs, and a deletion of half or more of a provider's records is held for 10 minutes; `CLEANUP_FORCE=true` skips the hold. In Kubernetes, a resource type that starts returning 404 fails the sync for 3 cycles before its records count as gone. See [Cleanup safety](#cleanup-safety).
 * **Hourly DNS repair:** every `DNS_RESYNC_INTERVAL` (default `1h`) TMC re-syncs DNS even when nothing changed, recreating owned records deleted by hand and resetting the target and type of owned records edited by hand. To keep a hand edit, take the record away from TMC first (on Cloudflare, change its comment), or set `DNS_RESYNC_INTERVAL=0`.
 * **Gatus:** endpoints TMC creates carry an `X-Managed-By: <GATUS_OWNER>` header, and TMC only replaces or deletes those. 1.x deleted every endpoint on the bridge that it did not discover, including ones added by hand, and never applied label changes; 2.0 replaces changed endpoints and deletes stale ones only with `GATUS_CLEANUP=true` (the default). A 1.x endpoint is adopted if it has the exact name and group 2.0 would use; others are left alone and must be deleted by hand.
+* **Dry run writes nothing to Uptime Kuma:** 1.x dry run skipped only monitor creation and still wrote status pages, their custom domains, and the tags and status-page placement of existing monitors. 2.0 logs these as `[DRY RUN] Would ...` instead, a coordinator client in dry run does not send its requests to the server, and `KUMA_AUTOSETUP` does not set up a fresh Kuma until dry run is off.
 * **`traefik.enable`** is read like Traefik reads it (`true`, `True`, `1`, ...); 1.x accepted only `true`.
 
 **Rolling back to 1.2.1** works without cleanup: 1.x ignores Cloudflare comments and Gatus owner headers. Remember that with `INTERNAL_PROVIDER` unset, 1.x manages NetBird again (with its `traefik` substring filter), and that 1.x cleanup deletes any record pointing at its target and any Gatus endpoint it does not discover, not only those 2.0 owned.

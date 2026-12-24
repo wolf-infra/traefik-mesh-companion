@@ -78,7 +78,7 @@ spec:
             - { name: KUMA_AUTO_ENABLE, value: "false" }  # "true" monitors every host, else only mesh.kuma.enable: "true"
             # If Kuma has never been set up (fresh install, still on its "create admin" page), create
             # its first user from KUMA_USERNAME/KUMA_PASSWORD, so a rebuilt cluster needs no clicks.
-            # It does nothing on a Kuma that already has a user. It also runs in dry run.
+            # It does nothing on a Kuma that already has a user. Skipped in dry run (it logs that it would).
             - { name: KUMA_AUTOSETUP, value: "true" }
           envFrom:
             - secretRef: { name: traefik-mesh-companion }   # required: holds the credentials
