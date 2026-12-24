@@ -140,6 +140,7 @@ func TestDryRunNeverWritesToKuma(t *testing.T) {
 	t.Run("KUMA_AUTOSETUP creates the first user", func(t *testing.T) {
 		old := newKumaClient
 		t.Cleanup(func() { newKumaClient = old })
+		logs := captureLogs(t)
 		var setups atomic.Int32
 		newKumaClient = func(ctx context.Context, url, u, p string, opts ...kumaClient.Option) (*kumaClient.Client, error) {
 			if len(opts) == 2 { // connect timeout + WithAutosetup
@@ -155,7 +156,77 @@ func TestDryRunNeverWritesToKuma(t *testing.T) {
 		if n := setups.Load(); n != 0 {
 			t.Errorf("dry run dialed with WithAutosetup %d time(s): the first admin user was created", n)
 		}
+		if !strings.Contains(logs.String(), "[DRY RUN] Would create Uptime Kuma's first user") {
+			t.Errorf("dry run did not report the setup it skipped:\n%s", logs.String())
+		}
 	})
+}
+
+// captureLogs sends the default logger's output, debug included, to the returned buffer.
+func captureLogs(t *testing.T) *lockedBuffer {
+	t.Helper()
+	logs := &lockedBuffer{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return logs
+}
+
+// Dry run reports each would-be write once at INFO, and its own would-be changes (a page it
+// would create, a domain it would add) neither fail nor come back on later cycles.
+func TestDryRunReportsEachWriteOnce(t *testing.T) {
+	logs := captureLogs(t)
+	f := newFakeKuma()
+	f.addMonitor("web (web)", "https://web.example.com")
+	cfg := baseConfig()
+	cfg.GlobalStatusPageSlug, cfg.GlobalStatusPageDomain = "status", "status.example.com"
+	cfg.DefaultTags = []string{"managed"}
+	c := connectedClient(t, f, cfg, true)
+	services := []core.Service{
+		enabled("web", "Host(`web.example.com`)", "mesh.kuma.pages", "home:Apps"),
+		enabled("app", "Host(`app.example.com`)"),
+		svc("docs", map[string]string{
+			"traefik.http.routers.docs.rule": "Host(`docs.example.com`)",
+			"mesh.kuma.status_page_binding":  "docs",
+		}),
+	}
+	cycle := func() {
+		t.Helper()
+		if err := c.SyncState(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Process(services); err != nil {
+			t.Fatal(err)
+		}
+		drain(c)
+	}
+
+	cycle()
+	first := logs.String()
+	for _, want := range []string{
+		`msg="[DRY RUN] Would create status page" slug=status`,
+		`msg="[DRY RUN] Would create status page" slug=home`,
+		`msg="[DRY RUN] Would create status page" slug=docs`,
+		`msg="[DRY RUN] Would save status page" slug=status domains=[status.example.com]`,
+		`msg="[DRY RUN] Would save status page" slug=docs domains=[docs.example.com]`,
+		`msg="[DRY RUN] Would create Uptime Kuma tag" tag=managed`,
+		`msg="[DRY RUN] Would create Uptime Kuma monitor" name="app (app)"`,
+	} {
+		if !strings.Contains(first, want) {
+			t.Errorf("first cycle did not log %s\n%s", want, first)
+		}
+	}
+
+	cycle()
+	later := strings.TrimPrefix(logs.String(), first)
+	for _, bad := range []string{"[DRY RUN]", "level=WARN", "level=ERROR"} {
+		if strings.Contains(later, bad) {
+			t.Errorf("second cycle logged %q again:\n%s", bad, later)
+		}
+	}
+	if w := f.writes(); len(w) != 0 {
+		t.Errorf("dry run wrote to Kuma: %v", w)
+	}
 }
 
 // lockedBuffer is a bytes.Buffer safe to write from the background connect goroutine.
@@ -179,10 +250,7 @@ func (b *lockedBuffer) String() string {
 // Startup runs newClient, then main's SyncState, then the watcher's first Process. With Kuma
 // unreachable (a fast "connection refused"), the connection warning should appear once.
 func TestUnreachableKumaWarnsOnceAtStartup(t *testing.T) {
-	logs := &lockedBuffer{}
-	oldLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+	logs := captureLogs(t)
 
 	old := newKumaClient
 	t.Cleanup(func() { newKumaClient = old })
@@ -207,5 +275,35 @@ func TestUnreachableKumaWarnsOnceAtStartup(t *testing.T) {
 	const warning = "Background Uptime Kuma connection failed"
 	if n := strings.Count(logs.String(), warning); n != 1 {
 		t.Errorf("%q logged %d times at startup, want 1:\n%s", warning, n, logs.String())
+	}
+}
+
+// A failure streak warns once; repeats log at debug, and the recovery says so.
+func TestConnectionFailureStreakWarnsOnce(t *testing.T) {
+	logs := captureLogs(t)
+	old := redialDelay
+	redialDelay = 0
+	t.Cleanup(func() { redialDelay = old })
+
+	f := newFakeKuma()
+	var attempts atomic.Int32
+	c := &Client{cfg: baseConfig(), tracked: map[string]int64{}}
+	c.dial = func(context.Context, string, string, string) (kumaAPI, error) {
+		if attempts.Add(1) <= 3 {
+			return nil, errInjected
+		}
+		return f, nil
+	}
+	waitFor(t, func() bool { return c.ensureConnected() == nil })
+
+	out := logs.String()
+	if n := strings.Count(out, `level=WARN msg="Background Uptime Kuma connection failed`); n != 1 {
+		t.Errorf("warnings = %d, want 1:\n%s", n, out)
+	}
+	if n := strings.Count(out, `level=DEBUG msg="Background Uptime Kuma connection failed`); n != 2 {
+		t.Errorf("debug repeats = %d, want 2:\n%s", n, out)
+	}
+	if !strings.Contains(out, `level=INFO msg="Reconnected to Uptime Kuma"`) {
+		t.Errorf("recovery not logged:\n%s", out)
 	}
 }

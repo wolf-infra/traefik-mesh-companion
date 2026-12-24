@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
@@ -33,6 +34,8 @@ type Client struct {
 	mu         sync.Mutex
 	connecting bool
 	synced     bool
+	failing    bool        // the last dial failed: a repeat failure logs at debug
+	nextDial   time.Time   // after a failed dial, no new one before this
 	lost       atomic.Bool // the coordinator saw the connection drop: the next cycle reconnects
 }
 
@@ -59,15 +62,26 @@ func newClient(cfg *Config, exec *core.Executor) *Client {
 	}
 	if cfg.Autosetup {
 		c.dial = dialKumaAutosetup
+		if c.dryRun() {
+			c.dial = dialKumaAutosetupDryRun
+		}
 	}
-	c.coordinator = NewCoordinator(cfg, c.statusPages, c.connectionLost)
+	c.coordinator = NewCoordinator(cfg, c.dryRun(), c.statusPages, c.connectionLost)
 
 	_ = c.ensureConnected()
 	return c
 }
 
+// redialDelay is the least time between failed dials. Startup calls ensureConnected three
+// times within milliseconds (New, SyncState, the first Process): an unreachable Kuma fails
+// fast, so without it each call would dial again.
+var redialDelay = 10 * time.Second
+
+func (c *Client) dryRun() bool { return c.exec != nil && c.exec.DryRun }
+
 // ensureConnected returns nil once connected. Otherwise it starts a background connection
-// attempt (if none is running) and returns an error, so callers skip this cycle.
+// attempt (if none is running and the last failure is not too recent) and returns an error,
+// so callers skip this cycle.
 func (c *Client) ensureConnected() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -78,6 +92,9 @@ func (c *Client) ensureConnected() error {
 
 	if c.connecting {
 		return fmt.Errorf("connection currently initializing in background")
+	}
+	if time.Now().Before(c.nextDial) {
+		return fmt.Errorf("last connection attempt failed, retrying after %s", c.nextDial.Format(time.TimeOnly))
 	}
 
 	c.connecting = true
@@ -91,18 +108,38 @@ func (c *Client) ensureConnected() error {
 		c.connecting = false
 
 		if err != nil {
-			slog.Warn("Background Uptime Kuma connection failed, will retry next cycle", "error", err)
+			c.nextDial = time.Now().Add(redialDelay)
+			log := slog.Warn // once per failure streak
+			if c.failing {
+				log = slog.Debug
+			}
+			log("Background Uptime Kuma connection failed, will retry next cycle", "error", err)
+			c.failing = true
 			return
 		}
 
-		c.client = client
-		c.statusManager = NewStatusPageManager(client, c.cfg)
-		c.tagManager = NewTagManager(client, c.cfg)
-		c.synced = false
-		slog.Info("Successfully connected to Uptime Kuma")
+		c.connect(client)
+		if c.failing {
+			slog.Info("Reconnected to Uptime Kuma")
+		} else {
+			slog.Info("Successfully connected to Uptime Kuma")
+		}
+		c.failing = false
 	}()
 
 	return fmt.Errorf("connection started in background")
+}
+
+// connect installs a new connection, wrapped in dry run so nothing it does writes to Kuma.
+// The caller holds c.mu.
+func (c *Client) connect(api kumaAPI) {
+	if c.dryRun() {
+		api = newDryRunKuma(api)
+	}
+	c.client = api
+	c.statusManager = NewStatusPageManager(api, c.cfg)
+	c.tagManager = NewTagManager(api, c.cfg)
+	c.synced = false
 }
 
 // resetClient drops the connection, so the next ensureConnected dials again and re-syncs.
@@ -221,21 +258,19 @@ func (c *Client) Process(services []core.Service) error {
 
 			monitorID, exists := c.tracked[dedupeKey]
 			if !exists {
-				err := c.exec.Run("create Uptime Kuma monitor", func() error {
-					id, err := c.client.CreateMonitor(ctx, httpMonitor)
-					if id != 0 { // also returned with ErrUpdateEventTimeout: the monitor exists
-						monitorID = id
-						c.tracked[dedupeKey] = id
-					}
-					if errors.Is(err, kumaClient.ErrUpdateEventTimeout) && !errors.Is(err, kumaClient.ErrConnectionLost) {
-						slog.Info("Monitor created, Kuma's confirmation did not arrive in time", "name", httpMonitor.Name, "id", id)
-						return nil
-					}
-					return err
-				}, "name", httpMonitor.Name)
-				if err != nil {
-					errs = append(errs, err)
+				id, err := c.client.CreateMonitor(ctx, httpMonitor)
+				if id != 0 || err == nil { // an ID also comes with ErrUpdateEventTimeout: the monitor exists
+					monitorID = id // 0 in dry run: tracked, so it is reported once, not every cycle
+					c.tracked[dedupeKey] = id
+				}
+				switch {
+				case errors.Is(err, kumaClient.ErrUpdateEventTimeout) && !errors.Is(err, kumaClient.ErrConnectionLost):
+					slog.Info("Monitor created, Kuma's confirmation did not arrive in time", "name", httpMonitor.Name, "id", id)
+				case err != nil:
+					errs = append(errs, fmt.Errorf("creating monitor %q: %w", httpMonitor.Name, err))
 					continue
+				case id != 0:
+					slog.Info("Created Uptime Kuma monitor", "name", httpMonitor.Name, "id", id)
 				}
 			}
 

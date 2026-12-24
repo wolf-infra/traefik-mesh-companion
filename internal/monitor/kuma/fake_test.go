@@ -231,17 +231,6 @@ func (f *fakeKuma) Disconnect() error {
 	return f.record("Disconnect")
 }
 
-func clonePage(p *statuspage.StatusPage) *statuspage.StatusPage {
-	c := *p
-	c.DomainNameList = slices.Clone(p.DomainNameList)
-	c.PublicGroupList = nil
-	for _, g := range p.PublicGroupList {
-		g.MonitorList = slices.Clone(g.MonitorList)
-		c.PublicGroupList = append(c.PublicGroupList, g)
-	}
-	return &c
-}
-
 // --- helpers for assertions ---
 
 func (f *fakeKuma) takeCalls() []string {
@@ -337,15 +326,13 @@ func baseConfig() *Config {
 func connectedClient(t *testing.T, f *fakeKuma, cfg *Config, dryRun bool) *Client {
 	t.Helper()
 	c := &Client{
-		cfg:           cfg,
-		exec:          core.NewExecutor(dryRun),
-		dial:          func(context.Context, string, string, string) (kumaAPI, error) { return f, nil },
-		client:        f,
-		statusManager: NewStatusPageManager(f, cfg),
-		tagManager:    NewTagManager(f, cfg),
-		tracked:       map[string]int64{},
+		cfg:     cfg,
+		exec:    core.NewExecutor(dryRun),
+		dial:    func(context.Context, string, string, string) (kumaAPI, error) { return f, nil },
+		tracked: map[string]int64{},
 	}
-	c.coordinator = &Coordinator{cfg: cfg, statusManager: c.statusPages, lost: c.connectionLost, attachQueue: make(chan AttachPayload, 100), queued: map[int64]AttachPayload{}}
+	c.connect(f) // wraps f in dry run, like a real connection
+	c.coordinator = &Coordinator{cfg: cfg, dryRun: dryRun, statusManager: c.statusPages, lost: c.connectionLost, attachQueue: make(chan AttachPayload, 100), queued: map[int64]AttachPayload{}}
 	return c
 }
 
