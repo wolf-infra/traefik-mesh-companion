@@ -26,7 +26,7 @@ func Load() (*Config, error) {
 
 	// Internal: every router by default (set INTERNAL_FILTER_LABEL to filter).
 	// External: Docker filters on entrypoints; Kubernetes is opt-in via mesh.dns.external.
-	externalLabel, externalValue := "traefik.http.routers.*.entrypoints", "https"
+	externalLabel, externalValue := "traefik.http.routers.*.entrypoints", "websecure"
 	if cfg.Watcher == "kubernetes" {
 		externalLabel, externalValue = "mesh.dns.external", "true"
 	}

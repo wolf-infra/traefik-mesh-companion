@@ -28,7 +28,7 @@ Several instances (one per Docker host) can share one Uptime Kuma through the [c
 
 > **How it decides**
 > 1. **Discovery:** a Docker container needs `traefik.enable=true`; each `traefik.http.routers.<name>.rule` is one router. In Kubernetes, every `Ingress` and `IngressRoute` is read.
-> 2. **Selection:** each DNS pipeline keeps the routers whose filter label matches one of its comma-separated values exactly (by default the external pipeline matches entrypoint `https` on Docker, annotation `mesh.dns.external: "true"` on Kubernetes; the internal one takes every router). `mesh.dns.internal`/`mesh.dns.external`/`mesh.managed` labels override the filters.
+> 2. **Selection:** each DNS pipeline keeps the routers whose filter label matches one of its comma-separated values exactly (by default the external pipeline matches entrypoint `websecure` on Docker, annotation `mesh.dns.external: "true"` on Kubernetes; the internal one takes every router). `mesh.dns.internal`/`mesh.dns.external`/`mesh.managed` labels override the filters.
 > 3. **Write:** the host gets a record in the most specific zone that contains it (the zone must already exist; hosts without one are skipped with a warning), and enabled routers get a monitor.
 > 4. **Ownership and cleanup:** TMC only changes and deletes records it created or adopted. With cleanup on, a record whose router is gone is deleted after a grace period, and a deletion of half or more of the records is held for 10 minutes (see [Cleanup safety](#cleanup-safety)).
 >
@@ -77,7 +77,6 @@ services:
 
       # --- External DNS (Cloudflare): routers on the "websecure" entrypoint ---
       - EXTERNAL_PROVIDER=cloudflare
-      - EXTERNAL_FILTER=websecure    # the default, https, rarely matches a real entrypoint name
       - EXTERNAL_CLEANUP=false       # turn cleanup on once the dry-run log looks right
       - CLOUDFLARE_API_TOKEN=your_cf_token
       - CLOUDFLARE_TARGET_DOMAIN=your-tunnel-uuid.cfargotunnel.com
@@ -234,7 +233,7 @@ Boolean settings take `true`/`false` (also `1`/`0`, `t`/`f`), in any case. TMC r
 | `INTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned internal records. |
 | `EXTERNAL_PROVIDER` | `none` | Provider for the external network (e.g., `cloudflare`). |
 | `EXTERNAL_FILTER_LABEL` | Docker: `traefik.http.routers.*.entrypoints`<br>Kubernetes: `mesh.dns.external` | Label to filter external routers on. `*` is the router name; a key without `*` is read at service level. |
-| `EXTERNAL_FILTER` | Docker: `https`<br>Kubernetes: `true` | Comma-separated values. A router matches when one of the comma-separated items of its label value (e.g. its entrypoints) is exactly one of them, case-sensitive: `https` does not match `https-lan`. |
+| `EXTERNAL_FILTER` | Docker: `websecure`<br>Kubernetes: `true` | Comma-separated values. A router matches when one of the comma-separated items of its label value (e.g. its entrypoints) is exactly one of them, case-sensitive: `https` does not match `https-lan`. |
 | `EXTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned external records. |
 | `MONITOR_PROVIDER` | `none` | Monitoring provider: `kuma`, `gatus` or `none`. |
 
@@ -335,7 +334,7 @@ A DNS pipeline selects a router when the value of its filter label contains one 
 * In Kubernetes, an `Ingress` gets its entrypoints from the `traefik.ingress.kubernetes.io/router.entrypoints` annotation and an `IngressRoute` from `spec.entryPoints`; an `Ingress` without that annotation has none.
 * A filter label without `*` (e.g. `INTERNAL_FILTER_LABEL=mesh.scope`) is read on the container, for all its routers.
 
-Defaults: internal takes every router (no filter); external matches entrypoint `https` on Docker and annotation `mesh.dns.external: "true"` on Kubernetes.
+Defaults: internal takes every router (no filter); external matches entrypoint `websecure` on Docker and annotation `mesh.dns.external: "true"` on Kubernetes.
 
 ### The label hierarchy
 
@@ -421,6 +420,7 @@ Upgrade in dry run first (`DRY_RUN=true`), check the log, then turn it off.
 
 * **`INTERNAL_PROVIDER` defaults to `none`:** 1.x managed NetBird by default. Set `INTERNAL_PROVIDER=netbird` to keep it.
 * **Internal filter defaults removed:** 1.x defaulted to `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=traefik`. 2.0 sets neither, so every router is internal. To keep a filter, set both, listing your internal entrypoints by name: `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints`, `INTERNAL_FILTER=<entrypoints>`.
+* **External filter default is `websecure`:** 1.x defaulted `EXTERNAL_FILTER` to `https`, which is not an entrypoint name Traefik setups usually use; 2.0 defaults to `websecure`, Traefik's conventional name. If your public entrypoint is called `https`, set `EXTERNAL_FILTER=https`.
 * **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected an `https-lan` entrypoint, and `traefik` anything containing "traefik"; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).
 * **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client with `KUMA_COORDINATOR_URL` need the same `KUMA_COORDINATOR_TOKEN`. A single instance needs nothing.
 * **Several instances:** give each a distinct `DNS_OWNER` if they share a DNS zone or target, and a distinct `GATUS_OWNER` if they share a Gatus bridge, **before** upgrading. With the same value they would adopt, change and clean up each other's records and endpoints.
