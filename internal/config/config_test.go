@@ -39,7 +39,7 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.Internal.FilterLabel != "" || cfg.Internal.FilterValue != "" {
 		t.Errorf("Expected no internal filter by default, got %s=%s", cfg.Internal.FilterLabel, cfg.Internal.FilterValue)
 	}
-	if cfg.External.FilterLabel != "traefik.http.routers.*.entrypoints" || cfg.External.FilterValue != "https" {
+	if cfg.External.FilterLabel != "traefik.http.routers.*.entrypoints" || cfg.External.FilterValue != "websecure" {
 		t.Errorf("Unexpected Docker external filter: %s=%s", cfg.External.FilterLabel, cfg.External.FilterValue)
 	}
 	if cfg.DryRun {
