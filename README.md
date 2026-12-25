@@ -300,10 +300,10 @@ These variables set the defaults used when a router has no label for them.
 | `KUMA_GLOBAL_STATUS_PAGE` | `none` | Status page slug every monitor is added to (created if missing). `none` disables it. |
 | `KUMA_GLOBAL_STATUS_PAGE_DOMAIN` | - | Custom domain (FQDN only, no `https://`) set on the global status page. |
 | `KUMA_DEFAULT_TAGS` | - | Comma-separated tags added to every monitor this instance manages (e.g., `roma`, `prod:red`). |
-| `KUMA_DEFAULT_INTERVAL` | `60` | Check interval in seconds. |
-| `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down. |
-| `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries. |
-| `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows. |
+| `KUMA_DEFAULT_INTERVAL` | `60` | Check interval in seconds (at least 1). |
+| `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down (0 or more). |
+| `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries (at least 1). |
+| `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows (0 or more). |
 | `KUMA_DEFAULT_ACCEPTED_STATUS_CODES` | `200-299` | Comma-separated accepted status codes or ranges. |
 
 #### Gatus
@@ -430,7 +430,7 @@ Upgrade in dry run first (`DRY_RUN=true`), check the log, then turn it off.
 * an unknown `INTERNAL_PROVIDER`, `EXTERNAL_PROVIDER`, `MONITOR_PROVIDER`, `LOG_LEVEL` or `KUMA_COORDINATOR_MODE`;
 * a selected provider without its settings: `netbird` without `NETBIRD_API_TOKEN` and `NETBIRD_TARGET_IP`, `cloudflare` without `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_TARGET_DOMAIN`, `kuma` without `KUMA_URL`, `KUMA_USERNAME` and `KUMA_PASSWORD`, `gatus` without `GATUS_BRIDGE_URL`;
 * a coordinator server or client without `KUMA_COORDINATOR_TOKEN`;
-* a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`, `CLEANUP_FORCE`) it cannot read. Booleans all accept `true`/`false`/`1`/`0`/`t`/`f` in any case; 1.x took only `true` for some, so `1` used to mean false. `DRY_RUN` is the exception: a value it cannot read means dry run;
+* a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, including negative values or a zero interval, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`, `CLEANUP_FORCE`) it cannot read. Booleans all accept `true`/`false`/`1`/`0`/`t`/`f` in any case; 1.x took only `true` for some, so `1` used to mean false. `DRY_RUN` is the exception: a value it cannot read means dry run;
 * a `NETBIRD_TARGET_IP` that is not an IPv4 address;
 * `INTERNAL_FILTER_LABEL` without `INTERNAL_FILTER`, or the reverse;
 * no provider selected at all (`Nothing to do`).
