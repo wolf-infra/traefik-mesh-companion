@@ -195,7 +195,10 @@ func TestEnsureConnected(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed dial is retried on the next call", func(t *testing.T) {
+	t.Run("a failed dial is retried on the next call after redialDelay", func(t *testing.T) {
+		old := redialDelay
+		redialDelay = 0
+		t.Cleanup(func() { redialDelay = old })
 		f := newFakeKuma()
 		var attempts atomic.Int32
 		c := &Client{cfg: baseConfig(), tracked: map[string]int64{}}
@@ -602,7 +605,7 @@ func TestServerCoordinatorFollowsReconnect(t *testing.T) {
 	c.dial = func(context.Context, string, string, string) (kumaAPI, error) {
 		return conns[n.Add(1)-1], nil
 	}
-	c.coordinator = NewCoordinator(cfg, c.statusPages, c.connectionLost)
+	c.coordinator = NewCoordinator(cfg, false, c.statusPages, c.connectionLost)
 	connected := func() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.client != nil }
 
 	_ = c.ensureConnected()

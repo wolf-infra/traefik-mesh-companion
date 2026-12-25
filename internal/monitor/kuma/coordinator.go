@@ -27,6 +27,7 @@ type AttachPayload struct {
 // server URL runs standalone and keeps its own queue.
 type Coordinator struct {
 	cfg           *Config
+	dryRun        bool                      // a client logs its requests instead of sending them
 	statusManager func() *StatusPageManager // the current connection's, nil while disconnected
 	lost          func()                    // reports a dropped connection
 	attachQueue   chan AttachPayload
@@ -40,9 +41,10 @@ type Coordinator struct {
 	queued map[int64]AttachPayload
 }
 
-func NewCoordinator(cfg *Config, sm func() *StatusPageManager, lost func()) *Coordinator {
+func NewCoordinator(cfg *Config, dryRun bool, sm func() *StatusPageManager, lost func()) *Coordinator {
 	c := &Coordinator{
 		cfg:           cfg,
+		dryRun:        dryRun,
 		statusManager: sm,
 		lost:          lost,
 		attachQueue:   make(chan AttachPayload, 100),
@@ -182,8 +184,13 @@ func (c *Coordinator) RequestAttach(payload AttachPayload) {
 	}
 
 	// Client mode: send the request to the server
-	body, _ := json.Marshal(payload)
 	url := c.cfg.CoordinatorURL + "/api/kuma/attach"
+	if c.dryRun { // the server would apply it, dry run or not
+		slog.Info("[DRY RUN] Would send status page attach request to the coordinator server", "url", url,
+			"monitor", payload.MonitorName, "monitor_id", payload.MonitorID)
+		return
+	}
+	body, _ := json.Marshal(payload)
 
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
