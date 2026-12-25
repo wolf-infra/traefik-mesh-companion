@@ -11,6 +11,7 @@ func TestLoad_Defaults(t *testing.T) {
 	t.Setenv("DRY_RUN", "")
 	t.Setenv("SYNC_INTERVAL", "")
 	t.Setenv("DNS_RESYNC_INTERVAL", "")
+	t.Setenv("DNS_OWNER", "")
 	t.Setenv("MONITOR_PROVIDER", "")
 	t.Setenv("INTERNAL_PROVIDER", "")
 	t.Setenv("EXTERNAL_PROVIDER", "")
@@ -43,6 +44,9 @@ func TestLoad_Defaults(t *testing.T) {
 	}
 	if cfg.DNSResyncInterval != time.Hour {
 		t.Errorf("Expected default DNSResyncInterval 1h, got %v", cfg.DNSResyncInterval)
+	}
+	if cfg.DNSOwner != "traefik-mesh-companion" {
+		t.Errorf("Expected default DNSOwner 'traefik-mesh-companion', got '%s'", cfg.DNSOwner)
 	}
 	if cfg.MonitorProvider != "none" {
 		t.Errorf("Expected default MonitorProvider 'none', got '%s'", cfg.MonitorProvider)
@@ -135,6 +139,13 @@ func TestLoad_DNSResyncInterval(t *testing.T) {
 		if got := Load().DNSResyncInterval; got != want {
 			t.Errorf("DNS_RESYNC_INTERVAL=%q: got %v, want %v", raw, got, want)
 		}
+	}
+}
+
+func TestLoad_DNSOwner(t *testing.T) {
+	t.Setenv("DNS_OWNER", "roma")
+	if got := Load().DNSOwner; got != "roma" {
+		t.Errorf("DNSOwner = %q, want roma", got)
 	}
 }
 

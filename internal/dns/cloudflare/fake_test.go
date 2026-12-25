@@ -16,7 +16,10 @@ import (
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 )
 
-const testToken = "cf-token"
+const (
+	testToken = "cf-token"
+	testOwner = "tmc"
+)
 
 type fakeZone struct {
 	ID   string `json:"id"`
@@ -30,6 +33,7 @@ type fakeRecord struct {
 	Content string `json:"content"`
 	Proxied *bool  `json:"proxied,omitempty"`
 	TTL     int    `json:"ttl"`
+	Comment string `json:"comment,omitempty"`
 }
 
 // fakeCloudflare is an in-memory Cloudflare v4 API (zones and DNS records only).
@@ -108,7 +112,7 @@ func (f *fakeCloudflare) mutateRecord(w http.ResponseWriter, r *http.Request, zo
 		}
 		switch r.Method {
 		case http.MethodPatch:
-			var upd fakeRecord
+			upd := rec // a PATCH keeps the fields it does not send
 			_ = json.NewDecoder(r.Body).Decode(&upd)
 			upd.ID = recordID
 			recs[i] = upd
@@ -160,7 +164,8 @@ func writePage[T any](w http.ResponseWriter, r *http.Request, items []T, default
 	})
 }
 
-// state returns "zone/name=content(type)" for every record, sorted, with "+proxy" when proxied.
+// state returns "zone/name=content(type)" for every record, sorted, with "+proxy" when proxied
+// and the comment, if any, in brackets.
 func (f *fakeCloudflare) state() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -170,6 +175,9 @@ func (f *fakeCloudflare) state() []string {
 			s := fmt.Sprintf("%s/%s=%s(%s)", zone, r.Name, r.Content, r.Type)
 			if r.Proxied != nil && *r.Proxied {
 				s += "+proxy"
+			}
+			if r.Comment != "" {
+				s += "[" + r.Comment + "]"
 			}
 			out = append(out, s)
 		}
@@ -204,6 +212,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, target string, p config.P
 	t.Helper()
 	c := &Client{
 		cfCfg:       &Config{Token: testToken, Target: target},
+		owner:       testOwner,
 		pipelineCfg: &p,
 		exec:        core.NewExecutor(dryRun),
 		zoneMap:     map[string]string{},

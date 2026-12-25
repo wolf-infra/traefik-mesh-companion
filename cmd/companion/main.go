@@ -182,7 +182,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 		switch cfg.External.Provider {
 		case "cloudflare":
 			slog.Debug("Booting Cloudflare Provider (External)...")
-			cf := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval)
+			cf := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval, cfg.DNSOwner)
 			if cf == nil {
 				return nil, errors.New("cloudflare: CLOUDFLARE_API_TOKEN and CLOUDFLARE_TARGET_DOMAIN must both be set")
 			}

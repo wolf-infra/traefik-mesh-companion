@@ -190,6 +190,7 @@ func newTestClient(t *testing.T, srv *httptest.Server, p config.Pipeline, dryRun
 		exec:        core.NewExecutor(dryRun),
 		httpClient:  srv.Client(),
 		zoneMap:     map[string]string{},
+		owned:       map[string]bool{},
 		now:         time.Now,
 	}
 	if err := c.Init(); err != nil {
