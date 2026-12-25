@@ -156,8 +156,24 @@ func TestDryRunNeverWritesToKuma(t *testing.T) {
 		if n := setups.Load(); n != 0 {
 			t.Errorf("dry run dialed with WithAutosetup %d time(s): the first admin user was created", n)
 		}
-		if !strings.Contains(logs.String(), "[DRY RUN] Would create Uptime Kuma's first user") {
-			t.Errorf("dry run did not report the setup it skipped:\n%s", logs.String())
+		// It previews a fresh Kuma, and says so once, not every sync.
+		for range 3 {
+			if err := c.SyncState(); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Process([]core.Service{enabled("web", "Host(`web.example.com`)")}); err != nil {
+				t.Fatal(err)
+			}
+			drain(c)
+		}
+		if n := strings.Count(logs.String(), "[DRY RUN] Would create Uptime Kuma's first user"); n != 1 {
+			t.Errorf("first-user line logged %d times, want 1:\n%s", n, logs.String())
+		}
+		if n := strings.Count(logs.String(), `msg="[DRY RUN] Would create Uptime Kuma monitor" name="web (web)"`); n != 1 {
+			t.Errorf("monitor preview logged %d times, want 1:\n%s", n, logs.String())
+		}
+		if strings.Contains(logs.String(), "level=WARN") {
+			t.Errorf("dry run against a fresh Kuma warned:\n%s", logs.String())
 		}
 	})
 }
