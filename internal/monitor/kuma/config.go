@@ -66,10 +66,10 @@ func LoadConfig() (*Config, error) {
 
 		DefaultTags: getEnvStringSlice("KUMA_DEFAULT_TAGS", []string{}),
 
-		DefaultInterval:      env.Int64("KUMA_DEFAULT_INTERVAL", 60),
-		DefaultMaxRetries:    env.Int64("KUMA_DEFAULT_MAX_RETRIES", 3),
-		DefaultRetryInterval: env.Int64("KUMA_DEFAULT_RETRY_INTERVAL", 60),
-		DefaultMaxRedirects:  int(env.Int64("KUMA_DEFAULT_MAX_REDIRECTS", 0)),
+		DefaultInterval:      int64(env.Int("KUMA_DEFAULT_INTERVAL", 60, 1)),
+		DefaultMaxRetries:    int64(env.Int("KUMA_DEFAULT_MAX_RETRIES", 3, 0)),
+		DefaultRetryInterval: int64(env.Int("KUMA_DEFAULT_RETRY_INTERVAL", 60, 1)),
+		DefaultMaxRedirects:  env.Int("KUMA_DEFAULT_MAX_REDIRECTS", 0, 0),
 		DefaultAcceptedStatusCodes: getEnvStringSlice("KUMA_DEFAULT_ACCEPTED_STATUS_CODES",
 			[]string{"200-299"}),
 	}

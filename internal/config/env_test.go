@@ -28,6 +28,7 @@ func TestEnv(t *testing.T) {
 	t.Setenv("T_BAD_BOOL", "yes")
 	t.Setenv("T_INT", "-5")
 	t.Setenv("T_BAD_INT", "4.2")
+	t.Setenv("T_LOW_INT", "-1")
 	t.Setenv("T_DUR", "0")
 	t.Setenv("T_BAD_DUR", "30")
 	t.Setenv("T_EMPTY", "")
@@ -36,8 +37,8 @@ func TestEnv(t *testing.T) {
 	if !env.Bool("T_BOOL", false) || !env.Bool("T_EMPTY", true) || !env.Bool("T_BAD_BOOL", true) {
 		t.Error("Bool: wrong value")
 	}
-	if env.Int64("T_INT", 9) != -5 || env.Int64("T_EMPTY", 9) != 9 || env.Int64("T_BAD_INT", 9) != 9 {
-		t.Error("Int64: wrong value")
+	if env.Int("T_INT", 9, -5) != -5 || env.Int("T_EMPTY", 9, 0) != 9 || env.Int("T_BAD_INT", 9, 0) != 9 || env.Int("T_LOW_INT", 9, 0) != 9 {
+		t.Error("Int: wrong value")
 	}
 	if env.Duration("T_DUR", time.Hour) != 0 || env.Duration("T_EMPTY", time.Hour) != time.Hour || env.Duration("T_BAD_DUR", time.Hour) != time.Hour {
 		t.Error("Duration: wrong value")
@@ -47,6 +48,7 @@ func TestEnv(t *testing.T) {
 
 	want := `T_BAD_BOOL="yes" is not a boolean (expected true or false, also 1 or 0); ` +
 		`T_BAD_INT="4.2" is not an integer; ` +
+		`T_LOW_INT=-1 is too small (minimum 0); ` +
 		`T_BAD_DUR="30" is not a duration (expected e.g. 30s, 5m or 1h); ` +
 		`unknown T_MODE "srv" (expected server or client)`
 	if err := env.Err(); err == nil || err.Error() != want {
