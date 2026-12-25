@@ -13,6 +13,7 @@ func Load() (*Config, error) {
 	env := &Env{}
 	cfg := &Config{
 		DryRun:            parseDryRun(os.Getenv("DRY_RUN")),
+		CleanupForce:      env.Bool("CLEANUP_FORCE", false),
 		SyncInterval:      env.Duration("SYNC_INTERVAL", 1*time.Minute),
 		DNSResyncInterval: env.Duration("DNS_RESYNC_INTERVAL", time.Hour), // 0 disables
 		DNSOwner:          getEnvOrDefault("DNS_OWNER", "traefik-mesh-companion"),

@@ -177,7 +177,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 	var processors []core.Processor
 
 	if cfg.Internal.Provider == "netbird" {
-		nb, err := netbird.New(&cfg.Internal, exec, cfg.DNSResyncInterval)
+		nb, err := netbird.New(&cfg.Internal, exec, cfg.DNSResyncInterval, cfg.CleanupForce)
 		if err == nil {
 			err = nb.Init()
 		}
@@ -188,7 +188,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 	}
 
 	if cfg.External.Provider == "cloudflare" {
-		cf, err := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval, cfg.DNSOwner)
+		cf, err := cloudflare.New(&cfg.External, exec, cfg.DNSResyncInterval, cfg.DNSOwner, cfg.CleanupForce)
 		if err == nil {
 			err = cf.Init()
 		}
@@ -202,7 +202,7 @@ func buildProcessors(cfg *config.Config, exec *core.Executor) ([]core.Processor,
 	var monitorClient monitor.Provider
 	switch cfg.MonitorProvider {
 	case "gatus":
-		g, err := gatus.New(exec)
+		g, err := gatus.New(exec, cfg.CleanupForce)
 		if err != nil {
 			return nil, fmt.Errorf("gatus: %w", err)
 		}

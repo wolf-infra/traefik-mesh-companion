@@ -39,16 +39,18 @@ type Client struct {
 
 	lastHosts   map[string]bool
 	lastIgnored map[string]bool
+
+	guard core.DeleteGuard // delays and brakes cleanup
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration) (*Client, error) {
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration, cleanupForce bool) (*Client, error) {
 	nbCfg, err := LoadConfig()
 	if err != nil {
 		return nil, err
 	}
 	slog.Info("Internal DNS enabled", "provider", "netbird", "filter", pipelineCfg.Filter(),
-		"cleanup", pipelineCfg.Cleanup, "target", nbCfg.Target, "api_url", config.Redact(nbCfg.APIURL), "ownership", "in memory")
+		"cleanup", pipelineCfg.Cleanup, "cleanup_force", cleanupForce, "target", nbCfg.Target, "api_url", config.Redact(nbCfg.APIURL), "ownership", "in memory")
 
 	return &Client{
 		nbCfg:       nbCfg,
@@ -59,6 +61,7 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration
 		owned:       make(map[string]bool),
 		resync:      resync,
 		now:         time.Now,
+		guard:       core.DeleteGuard{Name: "NetBird", Force: cleanupForce},
 	}, nil
 }
 
@@ -106,8 +109,8 @@ func (c *Client) Process(services []core.Service) error {
 		}
 	}
 
-	// Otherwise, trigger API calls only if the hosts changed
-	if resync || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
+	// Otherwise, trigger API calls only if the hosts changed, or deletions are waiting their turn
+	if resync || c.guard.Pending() || !reflect.DeepEqual(c.lastHosts, activeHosts) || !reflect.DeepEqual(c.lastIgnored, ignoredHosts) {
 		err := c.Sync(activeHosts, ignoredHosts, c.nbCfg.Target, c.pipelineCfg.Cleanup)
 		if err == nil {
 			c.lastHosts, c.lastIgnored = activeHosts, ignoredHosts
@@ -141,18 +144,21 @@ func (c *Client) Sync(activeHosts map[string]bool, ignoredHosts map[string]bool,
 	}
 
 	var errs []error
+	var stale core.Cleanup
 	for zoneID := range zonesToSync {
-		if err := c.syncZone(zoneID, activeByZone[zoneID], ignoredByZone[zoneID], targetIP, cleanup); err != nil {
+		if err := c.syncZone(zoneID, activeByZone[zoneID], ignoredByZone[zoneID], targetIP, cleanup, &stale); err != nil {
 			slog.Error("Failed to sync NetBird zone", "zone_id", zoneID, "error", err)
 			errs = append(errs, err)
 		}
 	}
+	errs = append(errs, c.guard.Apply(stale))
 
 	// Returning the error keeps Process from caching this state, so the next run retries.
 	return errors.Join(errs...)
 }
 
-func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, targetIP string, cleanup bool) error {
+// syncZone creates and fixes the zone's records, and adds the owned records to remove to stale.
+func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHosts map[string]bool, targetIP string, cleanup bool, stale *core.Cleanup) error {
 	var currentRecords []Record
 	if err := c.call(http.MethodGet, "/dns/zones/"+zoneID+"/records", nil, &currentRecords); err != nil {
 		return err
@@ -196,8 +202,11 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 
 	if cleanup {
 		for _, rec := range currentRecords {
-			if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] && c.owned[rec.ID] {
-				errs = append(errs, c.deleteRecord(rec.ID, rec.Name, zoneID))
+			if c.owned[rec.ID] {
+				stale.Owned++
+				if !activeHosts[rec.Name] && !ignoredHosts[rec.Name] {
+					stale.Delete(zoneID+"/"+rec.ID, func() error { return c.deleteRecord(rec.ID, rec.Name, zoneID) })
+				}
 			}
 		}
 	}

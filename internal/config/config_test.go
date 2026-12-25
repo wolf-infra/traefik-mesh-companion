@@ -7,7 +7,7 @@ import (
 
 // coreEnv lists every variable Load reads.
 var coreEnv = []string{
-	"DRY_RUN", "SYNC_INTERVAL", "DNS_RESYNC_INTERVAL", "DNS_OWNER", "WATCHER", "MONITOR_PROVIDER",
+	"DRY_RUN", "CLEANUP_FORCE", "SYNC_INTERVAL", "DNS_RESYNC_INTERVAL", "DNS_OWNER", "WATCHER", "MONITOR_PROVIDER",
 	"INTERNAL_PROVIDER", "INTERNAL_FILTER_LABEL", "INTERNAL_FILTER", "INTERNAL_CLEANUP",
 	"EXTERNAL_PROVIDER", "EXTERNAL_FILTER_LABEL", "EXTERNAL_FILTER", "EXTERNAL_CLEANUP",
 }
@@ -172,6 +172,11 @@ func TestLoad_Pipelines(t *testing.T) {
 				t.Error("DRY_RUN=yes must not run live")
 			}
 		}},
+		{"CLEANUP_FORCE reads ParseBool", map[string]string{"CLEANUP_FORCE": "T"}, func(t *testing.T, c *Config) {
+			if !c.CleanupForce {
+				t.Error("CLEANUP_FORCE=T must skip the brake")
+			}
+		}},
 		{"watcher is lowercased but not validated here", map[string]string{"WATCHER": "Podman"}, func(t *testing.T, c *Config) {
 			if c.Watcher != "podman" {
 				t.Errorf("watcher = %q", c.Watcher)
@@ -209,6 +214,8 @@ func TestLoad_Invalid(t *testing.T) {
 			`SYNC_INTERVAL="-1m" is not a duration (expected e.g. 30s, 5m or 1h)`},
 		{"unparseable resync interval", map[string]string{"DNS_RESYNC_INTERVAL": "daily"},
 			`DNS_RESYNC_INTERVAL="daily" is not a duration (expected e.g. 30s, 5m or 1h)`},
+		{"invalid CLEANUP_FORCE", map[string]string{"CLEANUP_FORCE": "yes"},
+			`CLEANUP_FORCE="yes" is not a boolean (expected true or false, also 1 or 0)`},
 		{"invalid cleanup boolean", map[string]string{"EXTERNAL_CLEANUP": "yes"},
 			`EXTERNAL_CLEANUP="yes" is not a boolean (expected true or false, also 1 or 0)`},
 		{"internal filter label without a value", map[string]string{"INTERNAL_FILTER_LABEL": "mesh.scope"},

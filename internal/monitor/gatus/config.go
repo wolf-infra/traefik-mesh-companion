@@ -11,6 +11,7 @@ type Config struct {
 	BridgeURL  string
 	APIKey     string
 	AutoEnable bool
+	Cleanup    bool // GATUS_CLEANUP: delete owned endpoints that are no longer discovered
 	// Owner marks the endpoints this instance manages; instances sharing a bridge need distinct values.
 	Owner string
 }
@@ -23,6 +24,7 @@ func LoadConfig() (*Config, error) {
 	}
 	env := &config.Env{}
 	autoEnable := env.Bool("GATUS_AUTO_ENABLE", false)
+	cleanup := env.Bool("GATUS_CLEANUP", true)
 	if err := env.Err(); err != nil {
 		return nil, err
 	}
@@ -35,5 +37,6 @@ func LoadConfig() (*Config, error) {
 		APIKey:     os.Getenv("GATUS_API_KEY"),
 		AutoEnable: autoEnable,
 		Owner:      owner,
+		Cleanup:    cleanup,
 	}, nil
 }

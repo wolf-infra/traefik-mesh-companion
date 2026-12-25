@@ -30,6 +30,7 @@ type Client struct {
 	// headers). One is adopted only when TMC wants to create that exact name and group.
 	legacy map[endpointKey]GatusEndpoint
 	synced bool
+	guard  core.DeleteGuard // delays and brakes cleanup
 }
 
 // ownerHeader carries Config.Owner on every endpoint TMC creates. Gatus endpoints have no tags,
@@ -42,19 +43,20 @@ type endpointKey struct{ group, name string }
 
 func keyOf(ep GatusEndpoint) endpointKey { return endpointKey{ep.Group, ep.Name} }
 
-func New(exec *core.Executor) (*Client, error) {
+func New(exec *core.Executor, cleanupForce bool) (*Client, error) {
 	cfg, err := LoadConfig()
 	if err != nil {
 		return nil, err
 	}
 	slog.Info("Monitoring enabled", "provider", "gatus", "bridge_url", config.Redact(cfg.BridgeURL),
-		"owner", cfg.Owner, "auto_enable", cfg.AutoEnable)
+		"owner", cfg.Owner, "auto_enable", cfg.AutoEnable, "cleanup", cfg.Cleanup, "cleanup_force", cleanupForce)
 
 	return &Client{
 		cfg:     cfg,
 		exec:    exec,
 		http:    &http.Client{Timeout: 10 * time.Second},
 		tracked: make(map[endpointKey]GatusEndpoint),
+		guard:   core.DeleteGuard{Name: "Gatus", Force: cleanupForce},
 	}, nil
 }
 
@@ -146,17 +148,21 @@ func (c *Client) Process(services []core.Service) error {
 		}
 	}
 
-	// Owned endpoints that are no longer discovered are removed.
+	// Owned endpoints that are no longer discovered are removed (GATUS_CLEANUP), through the guard.
+	stale := core.Cleanup{Owned: len(c.tracked)}
 	for key := range c.tracked {
-		if active[key] {
+		if active[key] || !c.cfg.Cleanup {
 			continue
 		}
-		if err := c.DeleteEndpoint(key.name, key.group); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		delete(c.tracked, key)
+		stale.Delete(key.group+"\x00"+key.name, func() error {
+			if err := c.DeleteEndpoint(key.name, key.group); err != nil {
+				return err
+			}
+			delete(c.tracked, key)
+			return nil
+		})
 	}
+	errs = append(errs, c.guard.Apply(stale))
 
 	return errors.Join(errs...)
 }

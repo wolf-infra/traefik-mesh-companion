@@ -124,6 +124,49 @@ func TestKubernetes_MissingCRDIsSkipped(t *testing.T) {
 	}
 }
 
+func TestKubernetes_VanishingResourceFailsTheList(t *testing.T) {
+	// A kind that listed fine and then 404s (CRD briefly unavailable) fails the list for
+	// vanishGrace cycles, so processors never see its routes as gone; then it counts as uninstalled.
+	for i, path := range []string{"/apis/networking.k8s.io/v1/ingresses", "/apis/traefik.io/v1alpha1/ingressroutes"} {
+		t.Run(path, func(t *testing.T) {
+			api := &fakeAPI{}
+			k, _ := newTestKube(t, api)
+			all, err := k.List(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			setStatus := func(status map[string]int) {
+				api.mu.Lock()
+				api.status = status
+				api.mu.Unlock()
+			}
+
+			setStatus(map[string]int{path: http.StatusNotFound})
+			for cycle := 1; cycle <= vanishGrace; cycle++ {
+				if services, err := k.List(context.Background()); err == nil {
+					t.Fatalf("cycle %d: List() = %d services, nil error; processors would delete its records", cycle, len(services))
+				}
+			}
+			for range 2 { // accepted as uninstalled, and stays skipped
+				services, err := k.List(context.Background())
+				if err != nil || len(services) != 2 || !k.resources[i].missing.Load() {
+					t.Fatalf("after %d cycles: List() = %d services, %v; want the other kind's 2", vanishGrace, len(services), err)
+				}
+			}
+
+			// It comes back, then vanishes again: the grace starts over.
+			setStatus(nil)
+			if services, err := k.List(context.Background()); err != nil || len(services) != len(all) {
+				t.Fatalf("back: List() = %d services, %v; want %d", len(services), err, len(all))
+			}
+			setStatus(map[string]int{path: http.StatusNotFound})
+			if _, err := k.List(context.Background()); err == nil {
+				t.Error("vanishing again: List() = nil error, want the grace to start over")
+			}
+		})
+	}
+}
+
 func TestKubernetes_ListErrors(t *testing.T) {
 	tests := []struct {
 		name string

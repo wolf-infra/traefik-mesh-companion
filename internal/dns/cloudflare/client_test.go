@@ -43,7 +43,7 @@ func TestNew(t *testing.T) {
 	t.Run("missing config is an error", func(t *testing.T) {
 		t.Setenv("CLOUDFLARE_API_TOKEN", "")
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", "")
-		if c, err := New(&config.Pipeline{}, nil, 0, "tmc"); c != nil || err == nil {
+		if c, err := New(&config.Pipeline{}, nil, 0, "tmc", false); c != nil || err == nil {
 			t.Errorf("New() = %+v, %v; want an error", c, err)
 		}
 	})
@@ -52,11 +52,11 @@ func TestNew(t *testing.T) {
 		t.Setenv("CLOUDFLARE_TARGET_DOMAIN", tunnel)
 		exec := core.NewExecutor(true)
 		p := &config.Pipeline{}
-		c, err := New(p, exec, time.Hour, "roma")
+		c, err := New(p, exec, time.Hour, "roma", true)
 		if err != nil {
 			t.Fatalf("New() = %v", err)
 		}
-		if c.pipelineCfg != p || c.exec != exec || c.zoneMap == nil || c.cfCfg.Target != tunnel || c.resync != time.Hour || c.now == nil || c.owner != "roma" {
+		if c.pipelineCfg != p || c.exec != exec || c.zoneMap == nil || c.cfCfg.Target != tunnel || c.resync != time.Hour || c.now == nil || c.owner != "roma" || !c.guard.Force {
 			t.Errorf("client not wired: %+v", c)
 		}
 	})
@@ -311,6 +311,12 @@ func TestSync(t *testing.T) {
 				target = tunnel
 			}
 			c := newTestClient(t, srv, target, config.Pipeline{}, tc.dryRun)
+			// Stale records are deleted on their second sync in a row: a dry-run sync starts the
+			// grace period without writing. The brake is tested apart.
+			c.guard.Force = true
+			c.exec.DryRun = true
+			_ = c.Sync(tc.active, tc.ignored, target, tc.cleanup)
+			c.exec.DryRun = tc.dryRun
 			f.resetCalls()
 
 			if err := c.Sync(tc.active, tc.ignored, target, tc.cleanup); err != nil {
@@ -372,6 +378,8 @@ func TestSyncErrors(t *testing.T) {
 			f.records["z1"] = append([]fakeRecord(nil), existing...)
 			c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
 			tc.setup(f, srv)
+			c.guard.Force = true
+			_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, tunnel, true) // a stale record is deleted on its second sync
 			if err := c.Sync(hosts("app.example.com", "new.example.com"), nil, tunnel, true); err == nil {
 				t.Error("Sync() = nil, want error")
 			}
@@ -395,6 +403,8 @@ func TestSyncErrors(t *testing.T) {
 		f.records["z1"] = append([]fakeRecord(nil), existing...)
 		c := newTestClient(t, srv, tunnel, config.Pipeline{}, false)
 		f.fail["PATCH /zones/z1/dns_records/r1"] = 400
+		c.guard.Force = true
+		_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, tunnel, true)
 		_ = c.Sync(hosts("app.example.com", "new.example.com"), nil, tunnel, true)
 		want := []string{"z1/app.example.com=old.example.net(CNAME)[managed-by: tmc]", "z1/new.example.com=tunnel.example.net(CNAME)+proxy[managed-by: tmc]"}
 		if got := f.state(); !reflect.DeepEqual(got, want) {
@@ -593,5 +603,63 @@ func TestProcessResync(t *testing.T) {
 	}
 	if got := f.state(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a failed zone reload: records = %v, want %v", got, want)
+	}
+}
+
+// manyServices returns n services web0..web(n-1).example.com.
+func manyServices(n int) []core.Service {
+	var out []core.Service
+	for i := range n {
+		name := fmt.Sprintf("web%d", i)
+		out = append(out, svc(name, map[string]string{"traefik.http.routers." + name + ".rule": "Host(`" + name + ".example.com`)"}))
+	}
+	return out
+}
+
+func TestProcessEmptyDiscoveryKeepsRecords(t *testing.T) {
+	// A filter typo, the wrong socket or a CRD gone looks like this; it must not wipe the zone.
+	f, srv := newFakeCloudflare(t, zoneExample)
+	c := newTestClient(t, srv, tunnel, config.Pipeline{Cleanup: true}, false)
+	if err := c.Process(manyServices(3)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_ = c.Process(nil)
+	}
+	if got := len(f.state()); got != 3 {
+		t.Errorf("after empty discoveries %d of 3 records remain, want 3 (held by the brake)", got)
+	}
+}
+
+func TestProcessLargeDropIsNotDeletedAtOnce(t *testing.T) {
+	f, srv := newFakeCloudflare(t, zoneExample)
+	c := newTestClient(t, srv, tunnel, config.Pipeline{Cleanup: true}, false)
+	if err := c.Process(manyServices(25)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_ = c.Process(manyServices(5))
+	}
+	if got := len(f.state()); got != 25 {
+		t.Errorf("after 20 of 25 hosts vanished %d records remain, want 25 until the hold ends", got)
+	}
+}
+
+func TestProcessCleanupForceWipesAfterTheGrace(t *testing.T) {
+	f, srv := newFakeCloudflare(t, zoneExample)
+	c := newTestClient(t, srv, tunnel, config.Pipeline{Cleanup: true}, false)
+	c.guard.Force = true // CLEANUP_FORCE
+	if err := c.Process(manyServices(3)); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Process(nil)
+	if got := len(f.state()); got != 3 {
+		t.Fatalf("after one empty discovery %d records remain, want 3: force keeps the grace period", got)
+	}
+	if err := c.Process(nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.state(); len(got) != 0 {
+		t.Errorf("records = %v, want none: force skips the brake", got)
 	}
 }

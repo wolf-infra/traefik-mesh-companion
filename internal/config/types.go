@@ -20,7 +20,8 @@ func (p Pipeline) Filter() string {
 
 // Config holds ONLY the universal application settings.
 type Config struct {
-	DryRun bool
+	DryRun       bool
+	CleanupForce bool // skip the mass-deletion brake (not the grace period)
 
 	SyncInterval      time.Duration
 	DNSResyncInterval time.Duration // 0 disables the periodic DNS resync

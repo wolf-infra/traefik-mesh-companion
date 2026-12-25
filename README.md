@@ -163,6 +163,7 @@ Boolean settings take `true`/`false` (also `1`/`0`, `t`/`f`), in any case. TMC r
 | :--- | :--- | :--- |
 | `SYNC_INTERVAL` | `1m` | How often services are re-listed. DNS providers only call their API when the set of hosts changes. |
 | `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
+| `CLEANUP_FORCE` | `false` | If true, large deletions skip the 10-minute hold and go through at once (the grace period still applies). For an intentional wipe; see [Cleanup safety](#cleanup-safety). |
 | `DNS_OWNER` | `traefik-mesh-companion` | Marks the DNS records this instance manages; it only updates and deletes its own (see [DNS Providers](#dns-providers)). Instances sharing a zone or a target (several Docker hosts behind one public IP, one tunnel) must each set a distinct value (e.g., `roma`, `firenze`). Keep it short: Cloudflare comments are limited to 100 characters on the Free plan. |
 | `DRY_RUN` | `false` | If true, logs API actions instead of executing them. The one exception to strict parsing: a value that is not a boolean (e.g. `yes`) means dry run, with a warning. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
@@ -208,6 +209,16 @@ Every record TMC creates carries the comment `managed-by: <DNS_OWNER>` (visible 
 
 Cleanup (both providers) only deletes records this instance owns, so records you manage by hand and records of other instances are left alone.
 
+#### Cleanup safety
+
+A bad discovery (a filter typo, the wrong socket, a CRD briefly gone) looks like every service vanishing at once, so cleanup (NetBird, Cloudflare and Gatus) is guarded:
+
+* **Grace period:** an item is deleted only once it has been missing for 2 syncs in a row, so a container being recreated keeps its record.
+* **Brake:** if one sync would delete at least half of a provider's items (and at least 3), or all of them, every deletion for that provider is held and a `WARN` names the provider and the count. The deletions go through once the same ones have been held for 10 minutes.
+* **Force:** `CLEANUP_FORCE=true` skips the brake (not the grace period) when you really mean to remove everything.
+
+This state is kept in memory, so a restart starts the wait over. With `WATCHER=kubernetes`, a resource type that listed fine and then returns 404 fails the sync for 3 cycles before it counts as uninstalled.
+
 ### Monitoring Providers
 
 #### Uptime Kuma Global Defaults
@@ -242,6 +253,7 @@ Gatus has no write API, so TMC talks to a [gatus-api-bridge](https://github.com/
 | `GATUS_BRIDGE_URL` | - | Base URL of the gatus-api-bridge. Required. |
 | `GATUS_API_KEY` | - | Sent as `Authorization: Bearer <key>` when set. |
 | `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
+| `GATUS_CLEANUP` | `true` | Delete owned endpoints whose service is gone (with the [cleanup safety](#cleanup-safety) delays). `false` never deletes. |
 | `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint the companion would create, e.g. one made by an older version). Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
 
 Endpoints default to group `Infrastructure`, `GET`, interval `60s` and conditions `[STATUS] == 200`, `[RESPONSE_TIME] < 500`. Override them with the same label hierarchy as Kuma, using `gatus.<property>` (e.g. `mesh.gatus.interval: "30s"`): `enable`, `name`, `group`, `url`, `method`, `body`, `interval`, `conditions` (comma-separated), `headers` (`Name: value, ...`), `insecure`, `ui.description`.
@@ -303,11 +315,12 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 * **Coordinator token:** a coordinator server (`KUMA_COORDINATOR_MODE=server`) and every client pointing at it (`KUMA_COORDINATOR_URL`) now need the same `KUMA_COORDINATOR_TOKEN`, or TMC exits at startup. A single instance with no `KUMA_COORDINATOR_URL` needs nothing.
 * **NetBird is no longer the default:** `INTERNAL_PROVIDER` now defaults to `none`. Set `INTERNAL_PROVIDER=netbird` to keep managing internal records in NetBird.
 * **DNS record ownership:** TMC now only updates and deletes the DNS records it owns (Cloudflare: the `managed-by: <DNS_OWNER>` comment; NetBird: the records it created or adopted). Existing records are adopted on the first sync if they exactly match what TMC wants (same name, type and target); a record for a published host that points elsewhere is reported instead of overwritten, so change a target after upgrading, not during. If several instances share a zone or target, give each a distinct `DNS_OWNER` **before** upgrading: with the same value they would adopt, and clean up, each other's records.
+* **Cleanup is delayed:** deletions are delayed by a grace period and large deletions are held for 10 minutes; set `CLEANUP_FORCE=true` to wipe immediately. See [Cleanup safety](#cleanup-safety).
 * **Missing DNS credentials fail startup:** selecting `netbird` or `cloudflare` without its token and target now exits with an error naming the variables, instead of skipping the provider silently.
 * **Stricter configuration:** TMC now exits at startup, naming the variable and the accepted values, where 1.x warned or quietly used a default:
   * an unknown `INTERNAL_PROVIDER`, `EXTERNAL_PROVIDER`, `MONITOR_PROVIDER`, `LOG_LEVEL` or `KUMA_COORDINATOR_MODE`;
   * `MONITOR_PROVIDER=kuma` without `KUMA_URL`, `KUMA_USERNAME` and `KUMA_PASSWORD`, or `gatus` without `GATUS_BRIDGE_URL` (1.x skipped the monitor);
-  * a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, including negative values or a zero interval, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`) it cannot read. Booleans now all accept `true`/`false`/`1`/`0` in any case: 1.x took only the exact string `true` for some, so `TRUE` or `1` used to mean false. `DRY_RUN` still falls back to dry run instead of failing;
+  * a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, including negative values or a zero interval, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`, `CLEANUP_FORCE`) it cannot read. Booleans now all accept `true`/`false`/`1`/`0` in any case: 1.x took only the exact string `true` for some, so `TRUE` or `1` used to mean false. `DRY_RUN` still falls back to dry run instead of failing;
   * a `NETBIRD_TARGET_IP` that is not an IPv4 address (NetBird only gets `A` records);
   * `INTERNAL_FILTER_LABEL` without `INTERNAL_FILTER`, or the reverse.
 * **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` now match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected routers on an `https-lan` entrypoint; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).

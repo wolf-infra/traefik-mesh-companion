@@ -49,6 +49,7 @@ func TestContractCloudflareLive(t *testing.T) {
 		t.Skip("CF_TEST_TOKEN / CF_TEST_ZONE not set (see issue #71)")
 	}
 	c := newClient(&Config{Token: token, Target: "example.com"}, &config.Pipeline{}, core.NewExecutor(false), "tmc-ci")
+	c.guard.Force = true // the brake is unit-tested; deletions still wait one sync
 	if err := c.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -99,6 +100,7 @@ func TestContractCloudflareLive(t *testing.T) {
 		{"create", "example.com", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.com # managed-by: tmc-ci"}},
 		{"update", "example.org", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.org # managed-by: tmc-ci"}},
 		{"no change", "example.org", map[string]bool{host: true}, false, map[string]string{host: "CNAME example.org # managed-by: tmc-ci"}},
+		{"cleanup waits one sync", "example.org", nil, true, map[string]string{host: "CNAME example.org # managed-by: tmc-ci"}},
 		{"cleanup", "example.org", nil, true, map[string]string{}},
 	}
 	for _, s := range steps {

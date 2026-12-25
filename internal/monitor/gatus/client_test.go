@@ -25,16 +25,17 @@ var (
 func TestNew(t *testing.T) {
 	t.Run("missing config is an error", func(t *testing.T) {
 		t.Setenv("GATUS_BRIDGE_URL", "")
-		if c, err := New(nil); c != nil || err == nil {
+		if c, err := New(nil, false); c != nil || err == nil {
 			t.Errorf("New() = %+v, %v; want an error", c, err)
 		}
 	})
 	t.Run("valid config builds a client", func(t *testing.T) {
 		t.Setenv("GATUS_BRIDGE_URL", "http://bridge:8080")
 		t.Setenv("GATUS_AUTO_ENABLE", "")
+		t.Setenv("GATUS_CLEANUP", "")
 		exec := core.NewExecutor(true)
-		c, err := New(exec)
-		if err != nil || c.exec != exec || c.http == nil || c.tracked == nil || c.cfg.BridgeURL != "http://bridge:8080" {
+		c, err := New(exec, true)
+		if err != nil || c.exec != exec || !c.guard.Force || !c.cfg.Cleanup || c.http == nil || c.tracked == nil || c.cfg.BridgeURL != "http://bridge:8080" {
 			t.Errorf("client not wired: %+v", c)
 		}
 	})
@@ -152,6 +153,7 @@ func TestProcessEnablement(t *testing.T) {
 func TestProcessLifecycle(t *testing.T) {
 	f, srv := newFakeBridge(t)
 	c := newTestClient(srv, true, false)
+	c.guard.Force = true // removing the last endpoint would trip the brake, tested apart
 	webMoved := svc("web", map[string]string{
 		"traefik.http.routers.web.rule": "Host(`web.example.com`)",
 		"mesh.gatus.url":                "/healthz",
@@ -167,7 +169,8 @@ func TestProcessLifecycle(t *testing.T) {
 		{"unchanged input makes no calls", []core.Service{web}, nil, []string{"Infrastructure/web-web -> https://web.example.com"}},
 		{"a changed label replaces the endpoint", []core.Service{webMoved}, []string{"DELETE Infrastructure/web-web", "POST Infrastructure/web-web"}, []string{"Infrastructure/web-web -> https://web.example.com/healthz"}},
 		{"unchanged again makes no calls", []core.Service{webMoved}, nil, []string{"Infrastructure/web-web -> https://web.example.com/healthz"}},
-		{"a removed service is deleted", nil, []string{"DELETE Infrastructure/web-web"}, nil},
+		{"a removed service is kept for one sync", nil, nil, []string{"Infrastructure/web-web -> https://web.example.com/healthz"}},
+		{"then deleted", nil, []string{"DELETE Infrastructure/web-web"}, nil},
 		{"nothing left, nothing to do", nil, nil, nil},
 	}
 	for _, s := range steps {
@@ -216,10 +219,13 @@ func TestProcessAfterSyncState(t *testing.T) {
 			Headers: map[string]string{ownerHeader: "tmc-other-host"}}
 		f, srv := newFakeBridge(t, orphan, manual, other)
 		c := newTestClient(srv, true, false)
+		c.guard.Force = true
 		_ = c.SyncState()
 		f.takeCalls()
-		if err := c.Process(nil); err != nil {
-			t.Fatal(err)
+		for range 2 { // the grace period keeps it for one sync
+			if err := c.Process(nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if got, want := f.takeCalls(), []string{"DELETE k8s/prod/ns/old-ns-old"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("calls = %v, want %v", got, want)
@@ -314,9 +320,12 @@ func TestProcessAfterFailedSyncState(t *testing.T) {
 	}
 
 	delete(f.fail, http.MethodGet) // the bridge comes back
-	for cycle := 1; cycle <= 2; cycle++ {
+	for cycle := 1; cycle <= 3; cycle++ {
 		if err := c.Process([]core.Service{web}); err != nil {
 			t.Fatal(err)
+		}
+		if cycle == 1 {
+			continue // the removed endpoint is kept for one sync (grace period)
 		}
 		want := []string{"Infrastructure/web-web -> https://web.example.com"}
 		if got := f.state(); !reflect.DeepEqual(got, want) {
@@ -373,7 +382,9 @@ func TestProcessFailures(t *testing.T) {
 	t.Run("a failed delete is retried on the next run", func(t *testing.T) {
 		f, srv := newFakeBridge(t)
 		c := newTestClient(srv, true, false)
+		c.guard.Force = true
 		_ = c.Process([]core.Service{web})
+		_ = c.Process(nil) // starts the grace period
 		f.fail["DELETE"] = 500
 		if err := c.Process(nil); err == nil {
 			t.Fatal("Process() = nil, want error")
@@ -407,8 +418,11 @@ func TestProcessFailures(t *testing.T) {
 		c := newTestClient(srv, true, false)
 		c.tracked[endpointKey{"g", "ghost"}] = GatusEndpoint{Name: "ghost", Group: "g"}
 		c.synced = true
-		if err := c.Process(nil); err != nil {
-			t.Fatalf("Process() = %v, want nil on 404", err)
+		c.guard.Force = true
+		for range 2 { // deleted on its second sync
+			if err := c.Process(nil); err != nil {
+				t.Fatalf("Process() = %v, want nil on 404", err)
+			}
 		}
 		if len(c.tracked) != 0 {
 			t.Errorf("tracked = %v, want empty", c.tracked)
@@ -588,5 +602,58 @@ func TestSameEndpoint(t *testing.T) {
 	}
 	if !sameEndpoint(GatusEndpoint{}, GatusEndpoint{Headers: map[string]string{}}) {
 		t.Error("nil and empty header maps should compare equal")
+	}
+}
+
+func TestProcessEmptyDiscoveryKeepsEndpoints(t *testing.T) {
+	f, srv := newFakeBridge(t)
+	c := newTestClient(srv, true, false)
+	if err := c.Process([]core.Service{web, api}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		_ = c.Process(nil)
+	}
+	if got := f.state(); len(got) != 2 {
+		t.Errorf("after empty discoveries endpoints = %v, want both kept (held by the brake)", got)
+	}
+}
+
+func TestProcessEndpointMissingOneCycleIsKept(t *testing.T) {
+	f, srv := newFakeBridge(t)
+	c := newTestClient(srv, true, false)
+	if err := c.Process([]core.Service{web, api}); err != nil {
+		t.Fatal(err)
+	}
+	f.takeCalls()
+	_ = c.Process([]core.Service{api})
+	if got := f.takeCalls(); len(got) != 0 {
+		t.Errorf("an endpoint missing for one cycle was deleted at once: %v", got)
+	}
+	_ = c.Process([]core.Service{api})
+	if got, want := f.takeCalls(), []string{"DELETE Infrastructure/web-web"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("second cycle calls = %v, want %v", got, want)
+	}
+}
+
+func TestProcessCleanupDisabledNeverDeletes(t *testing.T) {
+	f, srv := newFakeBridge(t)
+	c := newTestClient(srv, true, false)
+	c.cfg.Cleanup = false // GATUS_CLEANUP=false
+	c.guard.Force = true
+	if err := c.Process([]core.Service{web, api}); err != nil {
+		t.Fatal(err)
+	}
+	f.takeCalls()
+	for range 3 {
+		if err := c.Process(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.takeCalls(); len(got) != 0 {
+		t.Errorf("calls = %v, want none with cleanup off", got)
+	}
+	if got := f.state(); len(got) != 2 {
+		t.Errorf("endpoints = %v, want both kept", got)
 	}
 }
