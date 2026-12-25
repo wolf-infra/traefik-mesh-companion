@@ -128,13 +128,11 @@ func dialKumaAutosetup(ctx context.Context, baseURL, username, password string) 
 }
 
 // dialKumaAutosetupDryRun is dialKumaAutosetup in dry run: it finds out the same way whether
-// Kuma needs its first user, and logs that instead of creating it.
+// Kuma needs its first user, logs that instead of creating it, and connects to an empty
+// stand-in so the rest of dry run still shows what a fresh Kuma would get.
 func dialKumaAutosetupDryRun(ctx context.Context, baseURL, username, password string) (kumaAPI, error) {
 	return autosetup(ctx, baseURL, username, password, true)
 }
-
-// errSetupSkipped is the dial error when dry run left Kuma not set up.
-var errSetupSkipped = errors.New("uptime Kuma is not set up, and dry run does not set it up")
 
 func autosetup(ctx context.Context, baseURL, username, password string, dryRun bool) (kumaAPI, error) {
 	if !askingForDatabase(ctx, baseURL) {
@@ -144,8 +142,8 @@ func autosetup(ctx context.Context, baseURL, username, password string, dryRun b
 		}
 	}
 	if dryRun {
-		slog.Info("[DRY RUN] Would create Uptime Kuma's first user", "username", username)
-		return nil, errSetupSkipped
+		slog.Info("[DRY RUN] Would create Uptime Kuma's first user; previewing against an empty Kuma", "username", username)
+		return freshKuma{}, nil
 	}
 	api, err := dial(ctx, baseURL, username, password, kumaClient.WithAutosetup())
 	if err != nil {

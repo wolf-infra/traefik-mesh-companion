@@ -2,6 +2,7 @@ package kuma
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -97,3 +98,32 @@ func clonePage(p *statuspage.StatusPage) *statuspage.StatusPage {
 	}
 	return &c
 }
+
+// freshKuma stands in, in dry run, for the empty Kuma that KUMA_AUTOSETUP would have set up, so
+// dry run still previews every monitor, tag and status page. connect wraps it in dryRunKuma like
+// any connection, so its writes are never called.
+type freshKuma struct{}
+
+var _ kumaAPI = freshKuma{}
+
+func (freshKuma) GetMonitors(context.Context) ([]monitor.Base, error)           { return nil, nil }
+func (freshKuma) CreateMonitor(context.Context, monitor.Monitor) (int64, error) { return 0, nil }
+func (freshKuma) GetTags(context.Context) ([]tag.Tag, error)                    { return nil, nil }
+func (freshKuma) CreateTag(context.Context, tag.Tag) (int64, error)             { return 0, nil }
+func (freshKuma) AddMonitorTag(context.Context, int64, int64, string) (*tag.MonitorTag, error) {
+	return &tag.MonitorTag{}, nil
+}
+func (freshKuma) GetStatusPages(context.Context) (map[int64]statuspage.StatusPage, error) {
+	return map[int64]statuspage.StatusPage{}, nil
+}
+func (freshKuma) GetStatusPage(_ context.Context, slug string) (*statuspage.StatusPage, error) {
+	return nil, fmt.Errorf("status page %q not found", slug)
+}
+func (freshKuma) AddStatusPage(context.Context, string, string) error { return nil }
+func (freshKuma) SaveStatusPage(context.Context, *statuspage.StatusPage) ([]statuspage.PublicGroup, error) {
+	return nil, nil
+}
+func (freshKuma) GetStatusPageGroups(context.Context, string) ([]statuspage.PublicGroup, error) {
+	return nil, nil
+}
+func (freshKuma) Disconnect() error { return nil }
