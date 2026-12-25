@@ -48,15 +48,19 @@ func (e *Env) Bool(key string, fallback bool) bool {
 	return b
 }
 
-// Int64 reads key as a base-10 integer.
-func (e *Env) Int64(key string, fallback int64) int64 {
+// Int reads key as a base-10 integer no smaller than minimum.
+func (e *Env) Int(key string, fallback, minimum int) int {
 	raw := os.Getenv(key)
 	if raw == "" {
 		return fallback
 	}
-	n, err := strconv.ParseInt(raw, 10, 64)
+	n, err := strconv.Atoi(raw)
 	if err != nil {
 		e.Fail("%s=%q is not an integer", key, raw)
+		return fallback
+	}
+	if n < minimum {
+		e.Fail("%s=%d is too small (minimum %d)", key, n, minimum)
 		return fallback
 	}
 	return n

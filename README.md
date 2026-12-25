@@ -238,10 +238,10 @@ These environment variables define the Global Defaults enforced across the mesh 
 | `KUMA_GLOBAL_STATUS_PAGE` | `none` | Default status page slug for all new monitors (auto-created). |
 | `KUMA_GLOBAL_STATUS_PAGE_DOMAIN` | - | Auto-enforces a clean URL mapping (FQDN only, no `https://`) on the global page. |
 | `KUMA_DEFAULT_TAGS` | - | Comma-separated list of tags to inject into every monitor created by this node (e.g., `roma`, `prod:red`). |
-| `KUMA_DEFAULT_INTERVAL` | `60` | Global check interval in seconds. |
-| `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down. |
-| `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries. |
-| `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows. |
+| `KUMA_DEFAULT_INTERVAL` | `60` | Global check interval in seconds (at least 1). |
+| `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down (0 or more). |
+| `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries (at least 1). |
+| `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows (0 or more). |
 | `KUMA_DEFAULT_ACCEPTED_STATUS_CODES` | `200-299` | Comma-separated accepted status codes or ranges. |
 
 #### Gatus
@@ -320,7 +320,7 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 * **Stricter configuration:** TMC now exits at startup, naming the variable and the accepted values, where 1.x warned or quietly used a default:
   * an unknown `INTERNAL_PROVIDER`, `EXTERNAL_PROVIDER`, `MONITOR_PROVIDER`, `LOG_LEVEL` or `KUMA_COORDINATOR_MODE`;
   * `MONITOR_PROVIDER=kuma` without `KUMA_URL`, `KUMA_USERNAME` and `KUMA_PASSWORD`, or `gatus` without `GATUS_BRIDGE_URL` (1.x skipped the monitor);
-  * a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`, `CLEANUP_FORCE`) it cannot read. Booleans now all accept `true`/`false`/`1`/`0` in any case: 1.x took only the exact string `true` for some, so `TRUE` or `1` used to mean false. `DRY_RUN` still falls back to dry run instead of failing;
+  * a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, including negative values or a zero interval, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`, `CLEANUP_FORCE`) it cannot read. Booleans now all accept `true`/`false`/`1`/`0` in any case: 1.x took only the exact string `true` for some, so `TRUE` or `1` used to mean false. `DRY_RUN` still falls back to dry run instead of failing;
   * a `NETBIRD_TARGET_IP` that is not an IPv4 address (NetBird only gets `A` records);
   * `INTERNAL_FILTER_LABEL` without `INTERNAL_FILTER`, or the reverse.
 * **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` now match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected routers on an `https-lan` entrypoint; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).
