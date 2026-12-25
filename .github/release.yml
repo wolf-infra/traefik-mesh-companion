@@ -4,6 +4,8 @@ changelog:
   exclude:
     labels: ["autorelease: pending", "autorelease: tagged"]
   categories:
+    - title: Breaking Changes (see "Upgrading" in the README)
+      labels: ["breaking"]
     - title: Features
       labels: ["enhancement"]
     - title: Bug Fixes
