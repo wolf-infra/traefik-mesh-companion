@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 	"github.com/wolf-361/traefik-mesh-companion/internal/core"
 	"github.com/wolf-361/traefik-mesh-companion/internal/monitor"
 )
@@ -41,19 +42,20 @@ type endpointKey struct{ group, name string }
 
 func keyOf(ep GatusEndpoint) endpointKey { return endpointKey{ep.Group, ep.Name} }
 
-func New(exec *core.Executor) *Client {
-	cfg := LoadConfig()
-	if cfg == nil {
-		slog.Debug("Gatus Bridge config not found, skipping initialization")
-		return nil
+func New(exec *core.Executor) (*Client, error) {
+	cfg, err := LoadConfig()
+	if err != nil {
+		return nil, err
 	}
+	slog.Info("Monitoring enabled", "provider", "gatus", "bridge_url", config.Redact(cfg.BridgeURL),
+		"owner", cfg.Owner, "auto_enable", cfg.AutoEnable)
 
 	return &Client{
 		cfg:     cfg,
 		exec:    exec,
 		http:    &http.Client{Timeout: 10 * time.Second},
 		tracked: make(map[endpointKey]GatusEndpoint),
-	}
+	}, nil
 }
 
 func (c *Client) Name() string { return "Gatus Bridge" }

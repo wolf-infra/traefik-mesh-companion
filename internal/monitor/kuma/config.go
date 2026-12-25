@@ -2,10 +2,11 @@ package kuma
 
 import (
 	"errors"
-	"log/slog"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/wolf-361/traefik-mesh-companion/internal/config"
 )
 
 // Config holds settings required specifically for Uptime Kuma.
@@ -36,28 +37,24 @@ type Config struct {
 	DefaultMaxRedirects        int
 }
 
-// LoadConfig fetches Kuma variables. Returns nil if core requirements are missing.
-func LoadConfig() *Config {
+// LoadConfig fetches Kuma variables. It fails when the credentials are missing, when a value
+// cannot be read, and when a coordinator server or remote client has no KUMA_COORDINATOR_TOKEN,
+// the shared secret that keeps other hosts from driving the status pages.
+func LoadConfig() (*Config, error) {
 	url := os.Getenv("KUMA_URL")
 	username := os.Getenv("KUMA_USERNAME")
 	password := os.Getenv("KUMA_PASSWORD")
-
-	slog.Debug("Raw Kuma Environment Variables",
-		"url", url,
-		"username", username,
-		"password_length", len(password),
-	)
-
 	if url == "" || username == "" || password == "" {
-		return nil
+		return nil, errors.New("KUMA_URL, KUMA_USERNAME and KUMA_PASSWORD must all be set")
 	}
 
-	return &Config{
+	env := &config.Env{}
+	cfg := &Config{
 		URL:        url,
 		Username:   username,
 		Password:   password,
-		AutoEnable: os.Getenv("KUMA_AUTO_ENABLE") == "true",
-		Autosetup:  os.Getenv("KUMA_AUTOSETUP") == "true",
+		AutoEnable: env.Bool("KUMA_AUTO_ENABLE", false),
+		Autosetup:  env.Bool("KUMA_AUTOSETUP", false),
 
 		CoordinatorMode:  strings.ToLower(getEnvString("KUMA_COORDINATOR_MODE", "client")),
 		CoordinatorURL:   getEnvString("KUMA_COORDINATOR_URL", ""),
@@ -69,46 +66,42 @@ func LoadConfig() *Config {
 
 		DefaultTags: getEnvStringSlice("KUMA_DEFAULT_TAGS", []string{}),
 
-		DefaultInterval:      getEnvInt64("KUMA_DEFAULT_INTERVAL", 60),
-		DefaultMaxRetries:    getEnvInt64("KUMA_DEFAULT_MAX_RETRIES", 3),
-		DefaultRetryInterval: getEnvInt64("KUMA_DEFAULT_RETRY_INTERVAL", 60),
-		DefaultMaxRedirects:  getEnvInt("KUMA_DEFAULT_MAX_REDIRECTS", 0),
+		DefaultInterval:      int64(env.Int("KUMA_DEFAULT_INTERVAL", 60, 1)),
+		DefaultMaxRetries:    int64(env.Int("KUMA_DEFAULT_MAX_RETRIES", 3, 0)),
+		DefaultRetryInterval: int64(env.Int("KUMA_DEFAULT_RETRY_INTERVAL", 60, 1)),
+		DefaultMaxRedirects:  env.Int("KUMA_DEFAULT_MAX_REDIRECTS", 0, 0),
 		DefaultAcceptedStatusCodes: getEnvStringSlice("KUMA_DEFAULT_ACCEPTED_STATUS_CODES",
 			[]string{"200-299"}),
 	}
+
+	env.OneOf("KUMA_COORDINATOR_MODE", cfg.CoordinatorMode, "server", "client")
+	if port, err := strconv.Atoi(cfg.CoordinatorPort); err != nil || port < 1 || port > 65535 {
+		env.Fail("KUMA_COORDINATOR_PORT=%q is not a port (expected 1-65535)", cfg.CoordinatorPort)
+	}
+	if cfg.coordinatorRole() != "local" && cfg.CoordinatorToken == "" {
+		env.Fail("a coordinator server or client (KUMA_COORDINATOR_MODE=server or KUMA_COORDINATOR_URL) needs KUMA_COORDINATOR_TOKEN")
+	}
+	if err := env.Err(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
-// CheckConfig fails on Kuma settings that would otherwise be ignored or unsafe: KUMA_AUTOSETUP
-// without the username and password the setup creates the first user from (LoadConfig alone
-// would just skip Kuma), and a coordinator server or remote client without the shared token
-// that keeps other hosts from driving the status pages.
-func CheckConfig() error {
-	if os.Getenv("KUMA_AUTOSETUP") == "true" && (os.Getenv("KUMA_USERNAME") == "" || os.Getenv("KUMA_PASSWORD") == "") {
-		return errors.New("KUMA_AUTOSETUP needs KUMA_USERNAME and KUMA_PASSWORD")
+// coordinatorRole names who handles status pages: this instance for others (server), another
+// instance (client), or this instance alone (local).
+func (c *Config) coordinatorRole() string {
+	switch {
+	case c.CoordinatorMode == "server":
+		return "server"
+	case c.CoordinatorURL != "":
+		return "client"
+	default:
+		return "local"
 	}
-	remote := strings.ToLower(os.Getenv("KUMA_COORDINATOR_MODE")) == "server" || os.Getenv("KUMA_COORDINATOR_URL") != ""
-	if remote && os.Getenv("KUMA_COORDINATOR_TOKEN") == "" {
-		return errors.New("a coordinator server or client (KUMA_COORDINATOR_MODE=server or KUMA_COORDINATOR_URL) needs KUMA_COORDINATOR_TOKEN")
-	}
-	return nil
 }
 
 func getEnvString(key string, fallback string) string {
 	if val := os.Getenv(key); val != "" {
-		return val
-	}
-	return fallback
-}
-
-func getEnvInt64(key string, fallback int64) int64 {
-	if val, err := strconv.ParseInt(os.Getenv(key), 10, 64); err == nil {
-		return val
-	}
-	return fallback
-}
-
-func getEnvInt(key string, fallback int) int {
-	if val, err := strconv.Atoi(os.Getenv(key)); err == nil {
 		return val
 	}
 	return fallback

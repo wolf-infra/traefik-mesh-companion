@@ -157,21 +157,23 @@ To fix this, the companion features a built-in **Coordinator Server**. Designate
 
 ### Global & Pipeline Settings
 
+Boolean settings take `true`/`false` (also `1`/`0`, `t`/`f`), in any case. TMC refuses to start on a value it cannot read (a boolean, number or duration, an unknown provider name, a selected provider missing its settings) and logs which variable is wrong and what it accepts. At startup it logs one line per enabled pipeline with its effective settings, secrets left out.
+
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SYNC_INTERVAL` | `1m` | How often services are re-listed. DNS providers only call their API when the set of hosts changes. |
 | `DNS_RESYNC_INTERVAL` | `1h` | How often DNS providers sync anyway, repairing records edited or deleted by hand, and reload their zone list so new zones are picked up without a restart. `0` disables it. |
 | `DNS_OWNER` | `traefik-mesh-companion` | Marks the DNS records this instance manages; it only updates and deletes its own (see [DNS Providers](#dns-providers)). Instances sharing a zone or a target (several Docker hosts behind one public IP, one tunnel) must each set a distinct value (e.g., `roma`, `firenze`). Keep it short: Cloudflare comments are limited to 100 characters on the Free plan. |
-| `DRY_RUN` | `false` | If true (`1`, `t`, `true`, ...), logs API actions instead of executing them. A value that is not a boolean (e.g. `yes`) also means dry run. |
+| `DRY_RUN` | `false` | If true, logs API actions instead of executing them. The one exception to strict parsing: a value that is not a boolean (e.g. `yes`) means dry run, with a warning. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`). |
 | `WATCHER` | `docker` | Discovery source: `docker` (socket) or `kubernetes` (in-cluster API). One at a time. |
 | `INTERNAL_PROVIDER` | `none` | Provider for the internal network (e.g., `netbird`). |
-| `INTERNAL_FILTER_LABEL` | *(none)* | Label to filter internal routers on. Unset = every router is internal. |
-| `INTERNAL_FILTER` | `traefik` | Value(s) of `INTERNAL_FILTER_LABEL` that select a router (only used when the label is set). |
+| `INTERNAL_FILTER_LABEL` | *(none)* | Label to filter internal routers on, like `EXTERNAL_FILTER_LABEL`. Unset = every router is internal. |
+| `INTERNAL_FILTER` | *(none)* | Comma-separated values of `INTERNAL_FILTER_LABEL` that select a router, matched like `EXTERNAL_FILTER`. Set both or neither. |
 | `INTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned internal records. |
 | `EXTERNAL_PROVIDER` | `none` | Provider for the external network (e.g., `cloudflare`). |
 | `EXTERNAL_FILTER_LABEL` | Docker: `traefik.http.routers.*.entrypoints`<br>Kubernetes: `mesh.dns.external` | Label to filter external routers on. `*` is the router name; a key without `*` is read at service level. |
-| `EXTERNAL_FILTER` | Docker: `https`<br>Kubernetes: `true` | Comma-separated values; a router matches if its label value contains one of them. |
+| `EXTERNAL_FILTER` | Docker: `https`<br>Kubernetes: `true` | Comma-separated values. A router matches when one of the comma-separated items of its label value (e.g. its entrypoints) is exactly one of them, case-sensitive: `https` does not match `https-lan`. |
 | `EXTERNAL_CLEANUP` | `false` | Enable automatic deletion of orphaned external records. |
 | `MONITOR_PROVIDER` | `none` | Monitoring provider: `kuma`, `gatus` or `none`. |
 
@@ -225,10 +227,10 @@ These environment variables define the Global Defaults enforced across the mesh 
 | `KUMA_GLOBAL_STATUS_PAGE` | `none` | Default status page slug for all new monitors (auto-created). |
 | `KUMA_GLOBAL_STATUS_PAGE_DOMAIN` | - | Auto-enforces a clean URL mapping (FQDN only, no `https://`) on the global page. |
 | `KUMA_DEFAULT_TAGS` | - | Comma-separated list of tags to inject into every monitor created by this node (e.g., `roma`, `prod:red`). |
-| `KUMA_DEFAULT_INTERVAL` | `60` | Global check interval in seconds. |
-| `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down. |
-| `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries. |
-| `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows. |
+| `KUMA_DEFAULT_INTERVAL` | `60` | Global check interval in seconds (at least 1). |
+| `KUMA_DEFAULT_MAX_RETRIES` | `3` | Retries before a monitor is marked down (0 or more). |
+| `KUMA_DEFAULT_RETRY_INTERVAL` | `60` | Seconds between retries (at least 1). |
+| `KUMA_DEFAULT_MAX_REDIRECTS` | `0` | Redirects a check follows (0 or more). |
 | `KUMA_DEFAULT_ACCEPTED_STATUS_CODES` | `200-299` | Comma-separated accepted status codes or ranges. |
 
 #### Gatus
@@ -240,18 +242,9 @@ Gatus has no write API, so TMC talks to a [gatus-api-bridge](https://github.com/
 | `GATUS_BRIDGE_URL` | - | Base URL of the gatus-api-bridge. Required. |
 | `GATUS_API_KEY` | - | Sent as `Authorization: Bearer <key>` when set. |
 | `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
+| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint the companion would create, e.g. one made by an older version). Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
 
 Endpoints default to group `Infrastructure`, `GET`, interval `60s` and conditions `[STATUS] == 200`, `[RESPONSE_TIME] < 500`. Override them with the same label hierarchy as Kuma, using `gatus.<property>` (e.g. `mesh.gatus.interval: "30s"`): `enable`, `name`, `group`, `url`, `method`, `body`, `interval`, `conditions` (comma-separated), `headers` (`Name: value, ...`), `insecure`, `ui.description`.
-
-#### Gatus (via gatus-api-bridge)
-
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `MONITOR_PROVIDER` | - | Set to `gatus` to enable the provider. |
-| `GATUS_BRIDGE_URL` | - | The base URL of your gatus-api-bridge. |
-| `GATUS_API_KEY` | - | Bearer token for the bridge. |
-| `GATUS_AUTO_ENABLE` | `false` | If `true`, all discovered services are monitored by default. |
-| `GATUS_OWNER` | `traefik-mesh-companion` | Sent as the `X-Managed-By` header on every endpoint this node creates. The companion only updates or deletes endpoints carrying its own value, so endpoints added by hand are left alone (one without the header is adopted only if it has the exact name and group of an endpoint the companion would create, e.g. one made by an older version). Nodes sharing one bridge need distinct values (e.g., `roma`, `firenze`). |
 
 ---
 
@@ -311,6 +304,14 @@ These follow the same hierarchy (`mesh.routers.<name>.<key>` beats `mesh.<key>`)
 * **NetBird is no longer the default:** `INTERNAL_PROVIDER` now defaults to `none`. Set `INTERNAL_PROVIDER=netbird` to keep managing internal records in NetBird.
 * **DNS record ownership:** TMC now only updates and deletes the DNS records it owns (Cloudflare: the `managed-by: <DNS_OWNER>` comment; NetBird: the records it created or adopted). Existing records are adopted on the first sync if they exactly match what TMC wants (same name, type and target); a record for a published host that points elsewhere is reported instead of overwritten, so change a target after upgrading, not during. If several instances share a zone or target, give each a distinct `DNS_OWNER` **before** upgrading: with the same value they would adopt, and clean up, each other's records.
 * **Missing DNS credentials fail startup:** selecting `netbird` or `cloudflare` without its token and target now exits with an error naming the variables, instead of skipping the provider silently.
+* **Stricter configuration:** TMC now exits at startup, naming the variable and the accepted values, where 1.x warned or quietly used a default:
+  * an unknown `INTERNAL_PROVIDER`, `EXTERNAL_PROVIDER`, `MONITOR_PROVIDER`, `LOG_LEVEL` or `KUMA_COORDINATOR_MODE`;
+  * `MONITOR_PROVIDER=kuma` without `KUMA_URL`, `KUMA_USERNAME` and `KUMA_PASSWORD`, or `gatus` without `GATUS_BRIDGE_URL` (1.x skipped the monitor);
+  * a duration (`SYNC_INTERVAL`, `DNS_RESYNC_INTERVAL`), number (`KUMA_DEFAULT_*`, including negative values or a zero interval, `KUMA_COORDINATOR_PORT`) or boolean (`*_CLEANUP`, `KUMA_AUTO_ENABLE`, `KUMA_AUTOSETUP`, `GATUS_AUTO_ENABLE`) it cannot read. Booleans now all accept `true`/`false`/`1`/`0` in any case: 1.x took only the exact string `true` for some, so `TRUE` or `1` used to mean false. `DRY_RUN` still falls back to dry run instead of failing;
+  * a `NETBIRD_TARGET_IP` that is not an IPv4 address (NetBird only gets `A` records);
+  * `INTERNAL_FILTER_LABEL` without `INTERNAL_FILTER`, or the reverse.
+* **Exact filter matching:** `INTERNAL_FILTER` and `EXTERNAL_FILTER` now match whole comma-separated values instead of substrings. In 1.x, `EXTERNAL_FILTER=https` also selected routers on an `https-lan` entrypoint; list every entrypoint you want (e.g. `EXTERNAL_FILTER=https,https-lan`).
+* **Internal filter defaults removed:** 1.x defaulted to `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=traefik`. 2.0 sets neither, so every router is internal. To keep the 1.x selection, set both explicitly: `INTERNAL_FILTER_LABEL=traefik.http.routers.*.entrypoints` and `INTERNAL_FILTER=<your internal entrypoints>` (with exact matching, `traefik` now selects only an entrypoint named exactly `traefik`).
 
 ## 📦 Releases & Versioning
 

@@ -1,7 +1,7 @@
 package cloudflare
 
 import (
-	"log/slog"
+	"errors"
 	"os"
 )
 
@@ -11,22 +11,17 @@ type Config struct {
 	Target string
 }
 
-// LoadConfig fetches Cloudflare variables. Returns nil if core requirements are missing.
-func LoadConfig() *Config {
+// LoadConfig fetches Cloudflare variables and fails when one is missing.
+func LoadConfig() (*Config, error) {
 	token := os.Getenv("CLOUDFLARE_API_TOKEN")
 	target := os.Getenv("CLOUDFLARE_TARGET_DOMAIN")
 
-	slog.Debug("Raw Cloudflare Environment Variables",
-		"target", target,
-		"token_length", len(token),
-	)
-
 	if token == "" || target == "" {
-		return nil
+		return nil, errors.New("CLOUDFLARE_API_TOKEN and CLOUDFLARE_TARGET_DOMAIN must both be set")
 	}
 
 	return &Config{
 		Token:  token,
 		Target: target,
-	}
+	}, nil
 }

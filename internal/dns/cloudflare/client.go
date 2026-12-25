@@ -40,16 +40,17 @@ type Client struct {
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration, owner string) *Client {
-	cfCfg := LoadConfig()
-	if cfCfg == nil {
-		slog.Debug("Cloudflare configuration missing, skipping initialization")
-		return nil
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration, owner string) (*Client, error) {
+	cfCfg, err := LoadConfig()
+	if err != nil {
+		return nil, err
 	}
+	slog.Info("External DNS enabled", "provider", "cloudflare", "filter", pipelineCfg.Filter(),
+		"cleanup", pipelineCfg.Cleanup, "target", cfCfg.Target, "owner", owner)
 
 	c := newClient(cfCfg, pipelineCfg, exec, owner)
 	c.resync = resync
-	return c
+	return c, nil
 }
 
 // newClient builds a Client for the real API. The live contract test uses it too.

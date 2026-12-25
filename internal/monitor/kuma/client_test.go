@@ -32,20 +32,19 @@ func enabled(name, rule string, extra ...string) core.Service {
 }
 
 func TestNew(t *testing.T) {
-	t.Run("missing config returns nil", func(t *testing.T) {
-		t.Setenv("KUMA_URL", "")
-		if c := New(nil); c != nil {
-			t.Errorf("New() = %+v, want nil", c)
+	t.Run("missing config is an error", func(t *testing.T) {
+		setEnv(t, nil)
+		if c, err := New(nil); c != nil || err == nil {
+			t.Errorf("New() = %+v, %v; want an error", c, err)
 		}
 	})
 	t.Run("valid config starts connecting in the background", func(t *testing.T) {
 		shortConnectTimeout(t)
-		t.Setenv("KUMA_URL", "http://127.0.0.1:1") // nothing listens: the dial times out
-		t.Setenv("KUMA_USERNAME", "u")
-		t.Setenv("KUMA_PASSWORD", "p")
+		// Nothing listens: the dial times out.
+		setEnv(t, map[string]string{"KUMA_URL": "http://127.0.0.1:1", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p"})
 		exec := core.NewExecutor(true)
-		c := New(exec)
-		if c == nil || c.exec != exec || c.tracked == nil || c.dial == nil || c.coordinator == nil {
+		c, err := New(exec)
+		if err != nil || c.exec != exec || c.tracked == nil || c.dial == nil || c.coordinator == nil {
 			t.Fatalf("client not wired: %+v", c)
 		}
 		waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return !c.connecting })
@@ -162,7 +161,10 @@ func TestDialKumaAutosetup(t *testing.T) {
 				return nil, errors.New("server does require setup, but autosetup is disabled")
 			}
 			setEnv(t, map[string]string{"KUMA_URL": "http://kuma", "KUMA_USERNAME": "u", "KUMA_PASSWORD": "p", "KUMA_AUTOSETUP": on})
-			c := New(nil)
+			c, err := New(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
 			waitFor(t, func() bool { c.mu.Lock(); defer c.mu.Unlock(); return !c.connecting })
 			if want := map[string]int32{"false": 1, "true": 2}[on]; opts.Load() != want {
 				t.Errorf("KUMA_AUTOSETUP=%s: last dial had %d options, want %d", on, opts.Load(), want)

@@ -42,12 +42,13 @@ type Client struct {
 }
 
 // New initializes the client. It requires the pipeline instructions and the global executor.
-func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration) *Client {
-	nbCfg := LoadConfig()
-	if nbCfg == nil {
-		slog.Debug("NetBird configuration missing, skipping initialization")
-		return nil
+func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration) (*Client, error) {
+	nbCfg, err := LoadConfig()
+	if err != nil {
+		return nil, err
 	}
+	slog.Info("Internal DNS enabled", "provider", "netbird", "filter", pipelineCfg.Filter(),
+		"cleanup", pipelineCfg.Cleanup, "target", nbCfg.Target, "api_url", config.Redact(nbCfg.APIURL), "ownership", "in memory")
 
 	return &Client{
 		nbCfg:       nbCfg,
@@ -58,7 +59,7 @@ func New(pipelineCfg *config.Pipeline, exec *core.Executor, resync time.Duration
 		owned:       make(map[string]bool),
 		resync:      resync,
 		now:         time.Now,
-	}
+	}, nil
 }
 
 func (c *Client) Name() string { return "NetBird" }
