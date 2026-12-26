@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.0 (2026-12-26)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Features
+* feat: rename to Meshpost by @wolf-361 in https://github.com/studiodrave/meshpost/pull/129
+### Build and CI
+* ci: build on studiodrave workflows, publish arm64 and the old image path by @wolf-361 in https://github.com/studiodrave/meshpost/pull/127
+
+
+**Full Changelog**: https://github.com/studiodrave/meshpost/compare/v2.0.0...v2.1.0
+
 ## 2.0.0 (2026-12-25)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
