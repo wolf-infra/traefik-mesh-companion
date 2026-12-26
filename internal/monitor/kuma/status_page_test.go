@@ -360,7 +360,7 @@ func TestUnknownGroupsAreNeverWiped(t *testing.T) {
 	})
 }
 
-// editInUI changes a page in Kuma behind TMC's back, like a user in the Kuma UI would.
+// editInUI changes a page in Kuma behind Meshpost's back, like a user in the Kuma UI would.
 func (f *fakeKuma) editInUI(slug string, edit func(p *statuspage.StatusPage)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -368,7 +368,7 @@ func (f *fakeKuma) editInUI(slug string, edit func(p *statuspage.StatusPage)) {
 }
 
 // Kuma deletes every group and monitor missing from a save, so each save must start from the
-// page as it is in Kuma now, not as TMC last saw it.
+// page as it is in Kuma now, not as Meshpost last saw it.
 func TestStatusPageSaveKeepsChangesMadeOutsideTMC(t *testing.T) {
 	ctx := context.Background()
 

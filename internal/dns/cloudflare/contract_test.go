@@ -4,8 +4,8 @@ package cloudflare
 
 // Contract tests for Cloudflare.
 //
-// Spec (no account): the published OpenAPI spec still offers what TMC calls.
-// Live (only when CF_TEST_TOKEN and CF_TEST_ZONE are set, see issue #71): TMC's real client
+// Spec (no account): the published OpenAPI spec still offers what Meshpost calls.
+// Live (only when CF_TEST_TOKEN and CF_TEST_ZONE are set, see issue #71): Meshpost's real client
 // against a dedicated test zone, using only tmc-ci-* records.
 //
 //	go test -tags contract -run Contract ./internal/dns/cloudflare/
@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/contracttest"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/contracttest"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 const specURL = "https://raw.githubusercontent.com/cloudflare/api-schemas/main/openapi.json"

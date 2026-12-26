@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/traefik"
 )
 
 func svc(name string, labels map[string]string) core.Service {
@@ -212,7 +212,7 @@ func TestProcessAfterSyncState(t *testing.T) {
 	})
 
 	t.Run("only owned endpoints that are no longer discovered are removed", func(t *testing.T) {
-		// manual has no owner header and matches nothing TMC wants, so it is never adopted.
+		// manual has no owner header and matches nothing Meshpost wants, so it is never adopted.
 		orphan := mine(GatusEndpoint{Name: "ns/old-ns-old", Group: "k8s/prod", URL: "https://old.example.com"})
 		manual := GatusEndpoint{Name: "router", Group: "Network", URL: "https://192.168.1.1"}
 		other := GatusEndpoint{Name: "nas-nas", Group: "Infrastructure", URL: "https://nas.example.com",
@@ -236,7 +236,7 @@ func TestProcessAfterSyncState(t *testing.T) {
 		}
 	})
 
-	t.Run("a headerless endpoint TMC wants is adopted with the owner header", func(t *testing.T) {
+	t.Run("a headerless endpoint Meshpost wants is adopted with the owner header", func(t *testing.T) {
 		old := GatusEndpoint{Name: "web-web", Group: "Infrastructure", URL: "https://web.example.com",
 			Method: "GET", Interval: "60s", Conditions: []string{"[STATUS] == 200", "[RESPONSE_TIME] < 500"}}
 		f, srv := newFakeBridge(t, old)

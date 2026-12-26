@@ -15,10 +15,12 @@ COPY . .
 ARG VERSION=dev
 ARG TARGETOS TARGETARCH
 
-# Build static binary
+# Build static binary. /companion, the pre-rename path, stays as a symlink so existing
+# health probes keep working through 2.x.
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags="-s -w -X main.Version=${VERSION}" \
-    -o companion ./cmd/companion/main.go
+    -o /out/meshpost ./cmd/meshpost/main.go \
+    && ln -s meshpost /out/companion
 
 # --- Stage 2: Final Image ---
 FROM scratch
@@ -34,13 +36,13 @@ COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /usr/share/zoneinfo /usr/share/zoneinfo
 ENV TZ=America/Montreal
 
-# Transfer the binary
-COPY --from=builder /app/companion /companion
+# Transfer the binary (copying the directory keeps the /companion symlink)
+COPY --from=builder /out/ /
 
 USER wolf
 
-# Ensure your Go code in cmd/companion/main.go handles a -health flag!
+# cmd/meshpost/main.go handles the -health flag
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD ["/companion", "-health"]
+    CMD ["/meshpost", "-health"]
 
-ENTRYPOINT ["/companion"]
+ENTRYPOINT ["/meshpost"]

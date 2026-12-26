@@ -4,7 +4,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
+	"github.com/studiodrave/meshpost/internal/config"
 )
 
 type Config struct {
@@ -30,7 +30,7 @@ func LoadConfig() (*Config, error) {
 	}
 	owner := os.Getenv("GATUS_OWNER")
 	if owner == "" {
-		owner = "traefik-mesh-companion"
+		owner = "traefik-mesh-companion" // the pre-rename name: endpoints already carry it
 	}
 	return &Config{
 		BridgeURL:  url,

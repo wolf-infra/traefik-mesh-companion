@@ -15,7 +15,7 @@ import (
 	"testing"
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 // writeCalls are the kumaAPI methods that change state in Kuma.

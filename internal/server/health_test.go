@@ -92,7 +92,7 @@ func TestHandler(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{"status": tc.wantBody, "service": "traefik-mesh-companion", "version": "1.2.3"}
+		want := map[string]string{"status": tc.wantBody, "service": "meshpost", "version": "1.2.3"}
 		for k, v := range want {
 			if body[k] != v {
 				t.Errorf("healthy=%v: body[%s] = %q, want %q", tc.healthy, k, body[k], v)

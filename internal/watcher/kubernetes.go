@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 // serviceAccountDir holds the in-cluster token and CA (a var so tests can point elsewhere).

@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/moby/moby/client"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/traefik"
 )
 
 // DockerClient is an interface that allows us to mock the Docker socket during testing

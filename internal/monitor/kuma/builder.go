@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/breml/go-uptime-kuma-client/monitor"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 // buildHTTPMonitor translates our mesh config into a Kuma API payload

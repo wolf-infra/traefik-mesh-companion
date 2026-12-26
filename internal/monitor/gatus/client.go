@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/monitor"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/monitor"
 )
 
 var _ core.Processor = (*Client)(nil)
@@ -26,14 +26,14 @@ type Client struct {
 	exec    *core.Executor
 	http    *http.Client
 	tracked map[endpointKey]GatusEndpoint
-	// legacy holds endpoints without an owner header (made by hand, or by TMC before owner
-	// headers). One is adopted only when TMC wants to create that exact name and group.
+	// legacy holds endpoints without an owner header (made by hand, or by Meshpost before owner
+	// headers). One is adopted only when Meshpost wants to create that exact name and group.
 	legacy map[endpointKey]GatusEndpoint
 	synced bool
 	guard  core.DeleteGuard // delays and brakes cleanup
 }
 
-// ownerHeader carries Config.Owner on every endpoint TMC creates. Gatus endpoints have no tags,
+// ownerHeader carries Config.Owner on every endpoint Meshpost creates. Gatus endpoints have no tags,
 // and headers are the only stored field that changes nothing users see; Gatus sends it with each
 // check, which targets ignore.
 const ownerHeader = "X-Managed-By"
@@ -125,7 +125,7 @@ func (c *Client) Process(services []core.Service) error {
 
 			existing, tracked := c.tracked[key]
 			if old, ok := c.legacy[key]; ok && !tracked {
-				slog.Info("adopting endpoint created by an older TMC", "name", payload.Name, "group", payload.Group)
+				slog.Info("adopting endpoint created by an older Meshpost", "name", payload.Name, "group", payload.Group)
 				existing, tracked = old, true
 			}
 			if tracked && sameEndpoint(existing, payload) {

@@ -10,7 +10,7 @@ import (
 	"sync"
 
 	"github.com/breml/go-uptime-kuma-client/statuspage"
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
+	"github.com/studiodrave/meshpost/internal/config"
 )
 
 type StatusPageManager struct {

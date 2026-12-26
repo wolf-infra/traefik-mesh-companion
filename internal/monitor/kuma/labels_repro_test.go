@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/breml/go-uptime-kuma-client/monitor"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 // captureWarnings routes slog warnings into a buffer for the duration of the test.

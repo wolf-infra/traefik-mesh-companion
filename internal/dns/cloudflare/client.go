@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	provider "github.com/wolf-361/traefik-mesh-companion/internal/dns"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
+	provider "github.com/studiodrave/meshpost/internal/dns"
 )
 
 // Ensure Client implements the core.Processor interface at compile time
@@ -182,7 +182,7 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 	mine := ownerPrefix + c.owner
 	var errs []error
 	for host := range activeHosts {
-		// A record of a type that cannot coexist with TMC's is ours to fix (owned), ours to take
+		// A record of a type that cannot coexist with Meshpost's is ours to fix (owned), ours to take
 		// over (unowned and already exactly right), or in the way (anything else).
 		var correct, stale, adopt, blocker *dnsRecord
 		for i := range records {
@@ -210,7 +210,7 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 				return c.editRecord(ctx, zoneID, stale.ID, desired(recordType, host, target, mine))
 			}, "host", host, "target", target))
 		case adopt != nil:
-			// Made by hand or by TMC before 2.0: only the owner is added, its settings are kept.
+			// Made by hand or by Meshpost before 2.0: only the owner is added, its settings are kept.
 			rec := *adopt
 			rec.Comment = mine
 			errs = append(errs, c.exec.Run("adopt Cloudflare record", func() error {
@@ -243,19 +243,19 @@ func (c *Client) syncZone(ctx context.Context, zoneID string, activeHosts map[st
 	return errors.Join(errs...)
 }
 
-// ownerPrefix starts the comment of every record TMC manages; DNS_OWNER follows. The comment
+// ownerPrefix starts the comment of every record Meshpost manages; DNS_OWNER follows. The comment
 // shows in the Cloudflare dashboard, so it stays readable.
 const ownerPrefix = "managed-by: "
 
-// blockedError explains why TMC cannot publish host: rec is in the way and is not its own.
+// blockedError explains why Meshpost cannot publish host: rec is in the way and is not its own.
 func blockedError(host string, rec dnsRecord) error {
 	if owner, ok := strings.CutPrefix(rec.Comment, ownerPrefix); ok {
-		return fmt.Errorf("%s: its %s record is owned by %q, leaving it alone (another TMC instance publishes this host)", host, rec.Type, owner)
+		return fmt.Errorf("%s: its %s record is owned by %q, leaving it alone (another Meshpost instance publishes this host)", host, rec.Type, owner)
 	}
-	return fmt.Errorf("%s: its %s record to %s is not managed by TMC, leaving it alone (delete it, or set its comment to %q to hand it over)", host, rec.Type, rec.Content, ownerPrefix+"<DNS_OWNER>")
+	return fmt.Errorf("%s: its %s record to %s is not managed by Meshpost, leaving it alone (delete it, or set its comment to %q to hand it over)", host, rec.Type, rec.Content, ownerPrefix+"<DNS_OWNER>")
 }
 
-// desired is the record TMC wants: proxied, with automatic TTL (1), marked with its owner.
+// desired is the record Meshpost wants: proxied, with automatic TTL (1), marked with its owner.
 func desired(recordType, name, content, comment string) dnsRecord {
 	return dnsRecord{Type: recordType, Name: name, Content: content, Proxied: true, TTL: 1, Comment: comment}
 }

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/traefik"
 )
 
 const tunnel = "tunnel.example.net"
@@ -463,7 +463,7 @@ func TestSyncOwnership(t *testing.T) {
 	}{
 		{"a record of another owner blocking a create is reported", `owned by "firenze"`,
 			fakeRecord{ID: "r1", Type: "CNAME", Name: "app.example.com", Content: tunnel, Comment: "managed-by: firenze"}},
-		{"an unowned record pointing elsewhere is reported", "not managed by TMC",
+		{"an unowned record pointing elsewhere is reported", "not managed by Meshpost",
 			cname("r1", "app.example.com", "old.example.net")},
 	}
 	for _, tc := range blocked {

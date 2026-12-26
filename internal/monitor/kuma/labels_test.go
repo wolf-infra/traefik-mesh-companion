@@ -3,7 +3,7 @@ package kuma
 import (
 	"testing"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 func TestGetMeshLabel(t *testing.T) {

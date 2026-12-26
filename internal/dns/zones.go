@@ -46,7 +46,7 @@ func IsAddressRecord(recordType string) bool {
 	return false
 }
 
-// CanBecome reports whether an existing record of type have may be rewritten into TMC's
+// CanBecome reports whether an existing record of type have may be rewritten into Meshpost's
 // desired type want: the same type, or CNAME <-> A/AAAA, which cannot coexist on one name.
 // A and AAAA never replace each other, so a hand-made record of the other family survives.
 func CanBecome(have, want string) bool {

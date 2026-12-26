@@ -18,7 +18,7 @@ import (
 	"github.com/breml/go-uptime-kuma-client/tag"
 )
 
-// kumaAPI is the part of the Uptime Kuma Socket.io client TMC uses; tests replace it with a fake.
+// kumaAPI is the part of the Uptime Kuma Socket.io client Meshpost uses; tests replace it with a fake.
 type kumaAPI interface {
 	GetMonitors(ctx context.Context) ([]monitor.Base, error)
 	CreateMonitor(ctx context.Context, mon monitor.Monitor) (int64, error)
@@ -120,7 +120,7 @@ func dialKuma(ctx context.Context, baseURL, username, password string) (kumaAPI,
 
 // dialKumaAutosetup is dialKuma for KUMA_AUTOSETUP: a Kuma that is not set up yet gets its
 // first user from username and password. The library does not say whether it ran a setup, so
-// TMC tells first: a fresh 2.x still asking for its database says so on /api/entry-page (and
+// Meshpost tells first: a fresh 2.x still asking for its database says so on /api/entry-page (and
 // a plain login would only time out), otherwise a plain login goes first and the setup runs
 // only when that fails because the server needs one.
 func dialKumaAutosetup(ctx context.Context, baseURL, username, password string) (kumaAPI, error) {
