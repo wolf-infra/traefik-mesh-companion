@@ -1,5 +1,6 @@
 # --- Stage 1: Builder ---
-FROM golang:1.26.12-alpine AS builder
+# Runs on the build machine and cross-compiles, so arm64 images build without emulating Go.
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS builder
 
 RUN apk add --no-cache git ca-certificates tzdata
 WORKDIR /app
@@ -12,9 +13,10 @@ RUN go mod download
 COPY . .
 
 ARG VERSION=dev
+ARG TARGETOS TARGETARCH
 
 # Build static binary
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags="-s -w -X main.Version=${VERSION}" \
     -o companion ./cmd/companion/main.go
 

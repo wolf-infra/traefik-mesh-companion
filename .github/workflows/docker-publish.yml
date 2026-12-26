@@ -13,4 +13,10 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: wolf-infra/.github/.github/workflows/docker-publish.yml@main
+    uses: studiodrave/.github/.github/workflows/docker-publish.yml@main
+    with:
+      platforms: linux/amd64,linux/arm64
+      # The pre-move path keeps getting every tag until 3.0, so existing pulls keep updating.
+      extra_images: ghcr.io/wolf-infra/traefik-mesh-companion
+    secrets:
+      registry_token: ${{ secrets.GHCR_LEGACY_TOKEN }}
