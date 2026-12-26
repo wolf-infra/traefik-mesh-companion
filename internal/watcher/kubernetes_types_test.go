@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 func loadFixture(t *testing.T, path string, v any) {

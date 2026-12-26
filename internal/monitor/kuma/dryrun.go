@@ -30,7 +30,7 @@ func newDryRunKuma(api kumaAPI) *dryRunKuma {
 
 // CreateMonitor returns ID 0: there is no monitor to tag or attach.
 func (d *dryRunKuma) CreateMonitor(_ context.Context, mon monitor.Monitor) (int64, error) {
-	h, ok := mon.(*monitor.HTTP) // the only type TMC creates
+	h, ok := mon.(*monitor.HTTP) // the only type Meshpost creates
 	if !ok {
 		h = &monitor.HTTP{}
 	}
@@ -87,7 +87,7 @@ func (d *dryRunKuma) GetStatusPageGroups(ctx context.Context, slug string) ([]st
 	return clonePage(p).PublicGroupList, nil
 }
 
-// clonePage deep-copies the parts of a page TMC edits.
+// clonePage deep-copies the parts of a page Meshpost edits.
 func clonePage(p *statuspage.StatusPage) *statuspage.StatusPage {
 	c := *p
 	c.DomainNameList = slices.Clone(p.DomainNameList)

@@ -4,9 +4,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/traefik"
 )
 
 func set(hosts ...string) map[string]bool {

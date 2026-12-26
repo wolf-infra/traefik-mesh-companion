@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
+	"github.com/studiodrave/meshpost/internal/config"
 )
 
 // Router is one routing rule discovered by a watcher (a Traefik router label set,

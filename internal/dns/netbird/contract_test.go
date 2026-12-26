@@ -4,8 +4,8 @@ package netbird
 
 // Contract tests for NetBird.
 //
-// Spec (no account): the published OpenAPI spec still offers what TMC calls.
-// Live (only when NETBIRD_TEST_TOKEN and NETBIRD_TEST_ZONE are set, see issue #71): TMC's real
+// Spec (no account): the published OpenAPI spec still offers what Meshpost calls.
+// Live (only when NETBIRD_TEST_TOKEN and NETBIRD_TEST_ZONE are set, see issue #71): Meshpost's real
 // client against a dedicated NetBird account, using only tmc-ci-* records.
 //
 //	go test -tags contract -run Contract ./internal/dns/netbird/
@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/contracttest"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/contracttest"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 const specURL = "https://raw.githubusercontent.com/netbirdio/netbird/main/shared/management/http/api/openapi.yml"
@@ -33,7 +33,7 @@ func TestContractNetBirdSpec(t *testing.T) {
 	spec.Operation(t, "GET", "/api/dns/zones/{zoneId}/records").RequireResponseFields(t, "200", append(record, "id")...)
 	create := spec.Operation(t, "POST", "/api/dns/zones/{zoneId}/records")
 	create.RequireRequestFields(t, record...)
-	create.RequireResponseFields(t, "200", "id") // TMC remembers the records it created by ID
+	create.RequireResponseFields(t, "200", "id") // Meshpost remembers the records it created by ID
 	spec.Operation(t, "PUT", "/api/dns/zones/{zoneId}/records/{recordId}").RequireRequestFields(t, record...)
 	spec.Operation(t, "DELETE", "/api/dns/zones/{zoneId}/records/{recordId}")
 }

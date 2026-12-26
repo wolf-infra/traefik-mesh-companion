@@ -6,9 +6,9 @@
 
 ## Context
 
-TMC's providers talk to services we don't control (Cloudflare, NetBird, Uptime Kuma,
+Meshpost's providers talk to services we don't control (Cloudflare, NetBird, Uptime Kuma,
 gatus-api-bridge). Unit tests against in-memory fakes reached 100% coverage and found many bugs,
-but a fake only checks TMC against *our idea* of the API. The first contract run against a real
+but a fake only checks Meshpost against *our idea* of the API. The first contract run against a real
 Uptime Kuma found a data-loss bug that every fake-based test had missed (ADR 0003). There is no
 budget for paid test infrastructure.
 
@@ -21,9 +21,9 @@ Every provider has two layers of tests:
 2. **A contract test** (`contract_test.go`, build tag `contract`), run weekly by
    `.github/workflows/contract.yml`, in the strongest form the provider allows, all free:
    - **Spec**: when the provider publishes an OpenAPI spec (Cloudflare, NetBird),
-     `internal/contracttest` checks that the operations TMC calls still exist, are not deprecated,
-     and still carry the fields TMC reads and writes. No account needed.
-   - **Container**: when the provider runs as a container (Uptime Kuma, gatus-api-bridge), TMC's
+     `internal/contracttest` checks that the operations Meshpost calls still exist, are not deprecated,
+     and still carry the fields Meshpost reads and writes. No account needed.
+   - **Container**: when the provider runs as a container (Uptime Kuma, gatus-api-bridge), Meshpost's
      real client runs against it in CI.
    - **Live**: for hosted APIs, a free dedicated test account (#71). Its secrets live in the
      `contract` environment, the test skips when they are missing, and it only creates and removes

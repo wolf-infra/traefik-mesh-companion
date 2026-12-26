@@ -15,8 +15,8 @@ import (
 
 	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/traefik"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/traefik"
 )
 
 func svc(name string, labels map[string]string) core.Service {
@@ -552,7 +552,7 @@ func TestCreateMonitorUpdateEventTimeoutAdoptsID(t *testing.T) {
 	}
 }
 
-// The library never reconnects a dropped connection: TMC must dial a new one and resume on it.
+// The library never reconnects a dropped connection: Meshpost must dial a new one and resume on it.
 func TestReconnectsAfterConnectionLost(t *testing.T) {
 	old, fresh := newFakeKuma(), newFakeKuma()
 	c := connectedClient(t, old, baseConfig(), false)

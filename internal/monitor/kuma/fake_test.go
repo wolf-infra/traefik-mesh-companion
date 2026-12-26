@@ -16,7 +16,7 @@ import (
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/breml/go-uptime-kuma-client/statuspage"
 	"github.com/breml/go-uptime-kuma-client/tag"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 var errInjected = errors.New("injected failure")

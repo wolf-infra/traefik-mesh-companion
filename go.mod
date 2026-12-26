@@ -1,4 +1,4 @@
-module github.com/wolf-361/traefik-mesh-companion
+module github.com/studiodrave/meshpost
 
 go 1.26.1
 

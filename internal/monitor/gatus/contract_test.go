@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 func contractClient(t *testing.T) *Client {
@@ -70,7 +70,7 @@ func TestContractGatusBridge(t *testing.T) {
 		}
 	})
 
-	t.Run("the bridge returns the fields TMC compares", func(t *testing.T) {
+	t.Run("the bridge returns the fields Meshpost compares", func(t *testing.T) {
 		fresh := &Client{cfg: c.cfg, exec: c.exec, http: c.http, tracked: map[endpointKey]GatusEndpoint{}}
 		if err := fresh.SyncState(); err != nil {
 			t.Fatal(err)

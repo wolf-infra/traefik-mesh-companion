@@ -48,7 +48,7 @@ func NewServer(addr string, logger *slog.Logger, version string, isHealthy *atom
 
 		if err := json.NewEncoder(w).Encode(map[string]string{
 			"status":  statusStr,
-			"service": "traefik-mesh-companion",
+			"service": "meshpost",
 			"version": version,
 		}); err != nil {
 			logger.Error("Failed to encode health response", slog.Any("error", err))

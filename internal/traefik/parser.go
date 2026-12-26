@@ -13,7 +13,7 @@ var matcherRegex = regexp.MustCompile(`(?i)(!?)\s*\b(Host|PathPrefix|Path)\((.*?
 // ParseRule takes a raw Traefik router rule string and extracts its hosts and paths, in the
 // order they appear. Negated matchers (!Host(...)) are skipped: they exclude traffic.
 // It uses a lightweight regex engine to avoid importing Traefik's internal AST,
-// keeping the companion fast, robust, and completely independent.
+// keeping Meshpost fast, robust, and completely independent.
 func ParseRule(ruleStr string) ([]string, []string) {
 	var hosts, paths []string
 	for _, m := range matcherRegex.FindAllStringSubmatch(ruleStr, -1) {

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/server"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/server"
 )
 
 // appEnv lists every variable run() reads, so each test starts from a clean slate.

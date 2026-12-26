@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
+	"github.com/studiodrave/meshpost/internal/config"
 )
 
 // Config holds settings required specifically for Uptime Kuma.

@@ -3,8 +3,8 @@ package provider
 import (
 	"strings"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 const entryPointsFilter = "traefik.http.routers.*.entrypoints"

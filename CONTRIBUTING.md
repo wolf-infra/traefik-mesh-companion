@@ -45,7 +45,7 @@ To develop locally, you will need:
    INTERNAL_PROVIDER=netbird \
    NETBIRD_API_TOKEN=your_token \
    NETBIRD_TARGET_IP=100.64.0.5 \
-   go run ./cmd/companion
+   go run ./cmd/meshpost
    ```
 
 ---

@@ -3,7 +3,7 @@
 package kuma
 
 // Contract test against a real Uptime Kuma (the CI job starts the official container).
-// It checks that the Socket.io calls TMC makes still behave the way fake_test.go assumes.
+// It checks that the Socket.io calls Meshpost makes still behave the way fake_test.go assumes.
 //
 //	CONTRACT_KUMA_URL=http://127.0.0.1:3001 go test -tags contract -run Contract ./internal/monitor/kuma/
 
@@ -17,7 +17,7 @@ import (
 	kumaClient "github.com/breml/go-uptime-kuma-client"
 	"github.com/breml/go-uptime-kuma-client/monitor"
 	"github.com/breml/go-uptime-kuma-client/statuspage"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
+	"github.com/studiodrave/meshpost/internal/core"
 )
 
 const (
@@ -175,7 +175,7 @@ func TestContractKuma(t *testing.T) {
 		}
 	})
 
-	t.Run("GetStatusPage still omits groups (TMC relies on GetStatusPageGroups)", func(t *testing.T) {
+	t.Run("GetStatusPage still omits groups (Meshpost relies on GetStatusPageGroups)", func(t *testing.T) {
 		page, err := c.client.GetStatusPage(ctx, "tmc-ci")
 		if err != nil {
 			t.Fatal(err)

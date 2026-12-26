@@ -12,9 +12,9 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	provider "github.com/wolf-361/traefik-mesh-companion/internal/dns"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
+	provider "github.com/studiodrave/meshpost/internal/dns"
 )
 
 // Ensure Client implements the core.Processor interface at compile time
@@ -30,7 +30,7 @@ type Client struct {
 	// owned holds the IDs of the records this process created or adopted. NetBird records have
 	// no field that could carry an owner (only name, type, content and ttl) and zones only take
 	// A, AAAA and CNAME records, so ownership lives here and is rebuilt after a restart by
-	// adopting the records that exactly match what TMC wants.
+	// adopting the records that exactly match what Meshpost wants.
 	owned map[string]bool
 
 	resync     time.Duration    // DNS_RESYNC_INTERVAL; 0 disables
@@ -194,7 +194,7 @@ func (c *Client) syncZone(zoneID string, activeHosts map[string]bool, ignoredHos
 			slog.Info("Adopting existing NetBird record", "host", host, "target", targetIP)
 			c.owned[adopt.ID] = true
 		case blocker != nil:
-			errs = append(errs, fmt.Errorf("%s: its %s record to %s was not created by this TMC, leaving it alone (delete it so TMC can create its own)", host, blocker.Type, blocker.Content))
+			errs = append(errs, fmt.Errorf("%s: its %s record to %s was not created by this Meshpost, leaving it alone (delete it so Meshpost can create its own)", host, blocker.Type, blocker.Content))
 		default:
 			errs = append(errs, c.upsertRecord(http.MethodPost, "", host, targetIP, zoneID))
 		}

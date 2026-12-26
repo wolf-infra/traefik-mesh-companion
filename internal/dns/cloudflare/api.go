@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// apiURL is Cloudflare's v4 API. TMC calls five endpoints, so it talks to them directly instead
+// apiURL is Cloudflare's v4 API. Meshpost calls five endpoints, so it talks to them directly instead
 // of through an SDK (cloudflare-go v6 doubled the binary). The weekly spec contract test checks
 // these calls against Cloudflare's published OpenAPI spec.
 const apiURL = "https://api.cloudflare.com/client/v4"

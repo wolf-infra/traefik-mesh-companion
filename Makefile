@@ -30,13 +30,13 @@ test: ## Run all tests with coverage and race detector
 	@echo "=> Running tests..."
 	@go test -v -race -cover ./...
 
-build: ## Build a static production binary locally to bin/companion
+build: ## Build a static production binary locally to bin/meshpost
 	@echo "=> Building static binary..."
-	@CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/companion cmd/companion/main.go
+	@CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/meshpost cmd/meshpost/main.go
 
 run: build ## Build and run the binary locally
-	@echo "=> Running companion locally..."
-	@./bin/companion
+	@echo "=> Running Meshpost locally..."
+	@./bin/meshpost
 
 clean: ## Clean up the bin/ directory
 	@echo "=> Cleaning..."

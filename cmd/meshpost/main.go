@@ -13,15 +13,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/config"
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	"github.com/wolf-361/traefik-mesh-companion/internal/dns/cloudflare"
-	"github.com/wolf-361/traefik-mesh-companion/internal/dns/netbird"
-	"github.com/wolf-361/traefik-mesh-companion/internal/monitor"
-	"github.com/wolf-361/traefik-mesh-companion/internal/monitor/gatus"
-	"github.com/wolf-361/traefik-mesh-companion/internal/monitor/kuma"
-	"github.com/wolf-361/traefik-mesh-companion/internal/server"
-	"github.com/wolf-361/traefik-mesh-companion/internal/watcher"
+	"github.com/studiodrave/meshpost/internal/config"
+	"github.com/studiodrave/meshpost/internal/core"
+	"github.com/studiodrave/meshpost/internal/dns/cloudflare"
+	"github.com/studiodrave/meshpost/internal/dns/netbird"
+	"github.com/studiodrave/meshpost/internal/monitor"
+	"github.com/studiodrave/meshpost/internal/monitor/gatus"
+	"github.com/studiodrave/meshpost/internal/monitor/kuma"
+	"github.com/studiodrave/meshpost/internal/server"
+	"github.com/studiodrave/meshpost/internal/watcher"
 )
 
 // Version is injected during the Docker build process via ldflags
@@ -65,8 +65,8 @@ func main() {
 // run is the whole program and returns its exit code. Cancelling ctx shuts it down gracefully.
 func run(ctx context.Context, args []string, healthAddr string) int {
 	// --- CLI Flags & Health Check ---
-	flags := flag.NewFlagSet("companion", flag.ContinueOnError)
-	isHealthCheck := flags.Bool("health", false, "Run health check against the companion")
+	flags := flag.NewFlagSet("meshpost", flag.ContinueOnError)
+	isHealthCheck := flags.Bool("health", false, "Run health check against Meshpost")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -92,7 +92,7 @@ func run(ctx context.Context, args []string, healthAddr string) int {
 		return 1
 	}
 
-	slog.Info("Starting Traefik Mesh Companion", "version", Version, "watcher", cfg.Watcher,
+	slog.Info("Starting Meshpost", "version", Version, "watcher", cfg.Watcher,
 		"log_level", cmp.Or(logLevel, "info"), "dry_run", cfg.DryRun, "sync_interval", cfg.SyncInterval,
 		"dns_resync_interval", cfg.DNSResyncInterval)
 
@@ -138,7 +138,7 @@ func run(ctx context.Context, args []string, healthAddr string) int {
 
 	// --- Graceful Shutdown ---
 	<-ctx.Done()
-	slog.Info("Shutting down Traefik Mesh Companion safely...")
+	slog.Info("Shutting down Meshpost safely...")
 
 	// Mark as unhealthy the second we receive the shutdown signal
 	isHealthy.Store(false)

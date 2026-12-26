@@ -1,6 +1,6 @@
 name: Contract tests
 
-# Checks that the real provider APIs still behave the way TMC's fakes assume.
+# Checks that the real provider APIs still behave the way Meshpost's fakes assume.
 # Spec: published OpenAPI specs (no account). Services: Uptime Kuma and gatus-api-bridge
 # containers. Live: real accounts, only when the `contract` environment has secrets (#71).
 on:
@@ -45,7 +45,7 @@ jobs:
         image: louislam/uptime-kuma:2
         ports: ["3001:3001"]
       bridge:
-        image: ghcr.io/wolf-infra/gatus-api-bridge:latest
+        image: ghcr.io/studiodrave/gatus-api-bridge:latest
         env:
           API_KEY: tmc-ci
           GATUS_CONFIG_PATH: /tmp/config.yaml
@@ -114,7 +114,7 @@ jobs:
           shopt -s nullglob
           files=(notices/*.md)
           [ ${#files[@]} -eq 0 ] && exit 0
-          gh label create deprecation --color D93F0B --description "A provider deprecates something TMC uses" --force
+          gh label create deprecation --color D93F0B --description "A provider deprecates something Meshpost uses" --force
           for f in "${files[@]}"; do
             title=$(head -n 1 "$f")
             body="$(tail -n +3 "$f")
@@ -135,7 +135,7 @@ jobs:
         run: |
           title="Contract tests failing"
           existing=$(gh issue list --state open --label contract-tests --search "\"$title\" in:title" --json number --jq '.[0].number')
-          body="The weekly contract run failed: $RUN_URL. A provider API, spec or container image may have changed in a way TMC's fakes do not reflect."
+          body="The weekly contract run failed: $RUN_URL. A provider API, spec or container image may have changed in a way Meshpost's fakes do not reflect."
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else

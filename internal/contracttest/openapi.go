@@ -1,7 +1,7 @@
 //go:build contract
 
-// Package contracttest checks that a provider's published OpenAPI spec still offers what TMC
-// relies on: operations that exist and are not deprecated, and the fields TMC reads and writes.
+// Package contracttest checks that a provider's published OpenAPI spec still offers what Meshpost
+// relies on: operations that exist and are not deprecated, and the fields Meshpost reads and writes.
 // It needs no account, so the weekly contract workflow runs it for every provider with a spec.
 package contracttest
 
@@ -112,9 +112,9 @@ func (s *Spec) RequireServer(t T, baseURL string) {
 	t.Errorf("the spec no longer lists %s as a server (it lists %v)", baseURL, have)
 	s.writeNotice(t, notice{
 		title:       fmt.Sprintf("%s API base URL changed from %s", s.provider, baseURL),
-		what:        fmt.Sprintf("The %s spec no longer lists `%s`, the base URL TMC calls. It lists: %s.", s.provider, baseURL, strings.Join(have, ", ")),
+		what:        fmt.Sprintf("The %s spec no longer lists `%s`, the base URL Meshpost calls. It lists: %s.", s.provider, baseURL, strings.Join(have, ", ")),
 		why:         "Usually a new API version. The spec gives no reason.",
-		replacement: fmt.Sprintf("Probably %s. Check the provider's changelog before moving TMC's client to it.", strings.Join(have, ", ")),
+		replacement: fmt.Sprintf("Probably %s. Check the provider's changelog before moving Meshpost's client to it.", strings.Join(have, ", ")),
 		when:        "Not stated in the spec. The old base URL may keep working for a while.",
 	})
 }
@@ -167,7 +167,7 @@ func (s *Spec) deprecationNotice(name string, node map[string]any) notice {
 
 	n := notice{
 		title:       fmt.Sprintf("%s deprecates %s", s.provider, name),
-		what:        fmt.Sprintf("`%s` (%s), an operation TMC calls, is marked deprecated in the %s spec.", name, summary, s.provider),
+		what:        fmt.Sprintf("`%s` (%s), an operation Meshpost calls, is marked deprecated in the %s spec.", name, summary, s.provider),
 		why:         strings.Join(reasons, " "),
 		replacement: replacementHint.FindString(strings.Join(append(reasons, desc), " ")),
 		when:        strings.Join(dates, ", "),
@@ -207,7 +207,7 @@ func (s *Spec) writeNotice(t T, n notice) {
 	if n.raw != "" && n.raw != "{}" {
 		fmt.Fprintf(&b, "<details><summary>Spec fields</summary>\n\n```json\n%s\n```\n</details>\n\n", n.raw)
 	}
-	b.WriteString("Found by the weekly contract tests. Update TMC's client before the removal date, then close this issue.\n")
+	b.WriteString("Found by the weekly contract tests. Update Meshpost's client before the removal date, then close this issue.\n")
 	slug := strings.Trim(regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(strings.ToLower(n.title), "-"), "-")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Errorf("writing notice: %v", err)

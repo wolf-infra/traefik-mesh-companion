@@ -3,8 +3,8 @@ package kuma
 import (
 	"strconv"
 
-	"github.com/wolf-361/traefik-mesh-companion/internal/core"
-	meshmonitor "github.com/wolf-361/traefik-mesh-companion/internal/monitor"
+	"github.com/studiodrave/meshpost/internal/core"
+	meshmonitor "github.com/studiodrave/meshpost/internal/monitor"
 )
 
 // getMeshLabel handles the hierarchy: Router Override > Global Service Label
