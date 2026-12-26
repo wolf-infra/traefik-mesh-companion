@@ -30,7 +30,7 @@ func LoadConfig() (*Config, error) {
 	}
 	owner := os.Getenv("GATUS_OWNER")
 	if owner == "" {
-		owner = "traefik-mesh-companion" // the pre-rename name: endpoints already carry it
+		owner = "traefik-mesh-companion" // the pre-rename name: existing endpoints carry it, so changing it would orphan them (#130)
 	}
 	return &Config{
 		BridgeURL:  url,

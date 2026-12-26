@@ -16,7 +16,7 @@ func Load() (*Config, error) {
 		CleanupForce:      env.Bool("CLEANUP_FORCE", false),
 		SyncInterval:      env.Duration("SYNC_INTERVAL", 1*time.Minute),
 		DNSResyncInterval: env.Duration("DNS_RESYNC_INTERVAL", time.Hour),         // 0 disables
-		DNSOwner:          getEnvOrDefault("DNS_OWNER", "traefik-mesh-companion"), // the pre-rename name: records already carry it
+		DNSOwner:          getEnvOrDefault("DNS_OWNER", "traefik-mesh-companion"), // the pre-rename name: existing records carry it, so changing it would orphan them (#130)
 		MonitorProvider:   strings.ToLower(getEnvOrDefault("MONITOR_PROVIDER", "none")),
 		Watcher:           strings.ToLower(getEnvOrDefault("WATCHER", "docker")),
 	}

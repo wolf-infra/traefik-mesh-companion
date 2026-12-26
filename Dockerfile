@@ -16,7 +16,7 @@ ARG VERSION=dev
 ARG TARGETOS TARGETARCH
 
 # Build static binary. /companion, the pre-rename path, stays as a symlink so existing
-# health probes keep working through 2.x.
+# health probes keep working through 2.x (dropped in 3.0, #130).
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags="-s -w -X main.Version=${VERSION}" \
     -o /out/meshpost ./cmd/meshpost/main.go \
