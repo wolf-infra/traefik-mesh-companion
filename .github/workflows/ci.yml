@@ -10,4 +10,4 @@ jobs:
     uses: StudioDrave/.github/.github/workflows/conventional-commits.yml@main
 
   call-ci:
-    uses: wolf-infra/.github/.github/workflows/go-ci.yml@main
+    uses: studiodrave/.github/.github/workflows/go-ci.yml@main
